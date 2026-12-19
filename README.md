@@ -2,11 +2,21 @@
 
 > **AI disclosure** — This kit was developed with the help of artificial intelligence (AI).
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Build a native PC version of *Tales of Innocence R* from your own PS Vita copy using [Project Nativ](https://github.com/TheLostPantheon/nativ). This kit targets **Japanese version 1.00 (`PCSG00009`)** and applies the 60 FPS patch automatically for exploration and battles. Some menus and movies keep their original timing.
 
 [Windows setup](#windows-setup) · [Translations](#translations) · [Linux setup](#linux-x86-64-experimental) · [Controls](#controls-and-textures) · [Cheats](#cheats) · [Saves](#importing-a-vita3k-save) · [Credits](#credits)
 
 ![Windows setup for Tales of Innocence R with file selectors, a language menu and a build log](docs/images/setup.png)
+
+## RecompLauncher
+
+In RecompLauncher, run **Easy Setup** and select your extracted Japanese 1.00 game folder (`PCSG00009`) with decrypted game data, Project Nativ v0.1.6 and your Vita 3.74 firmware PUP. The license is optional. If executables in your copy still require a license, select the matching `work.bin` or `.rif`. A fully decrypted copy can skip that field.
+
+Easy Setup builds the game locally. It keeps a private copy of the input for updates, and the installed game, saves, settings, textures, cheats and logs live under `recompdata/game/`. Build progress appears in the launcher, and the latest build log is in `logs/prepare.log` inside that game folder.
+
+For standalone setup, open `TalesOfInnocenceR-Setup.exe` directly or use the Linux instructions below.
 
 ## Requirements
 

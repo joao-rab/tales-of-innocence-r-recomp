@@ -306,8 +306,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 	return DefWindowProcW(h, msg, wp, lp);
 }
 
+#include "launcher.h"
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmdline, int show) {
-	(void)prev; (void)cmdline;
+	(void)prev;
+	int argc = 0;
+	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argv && argc > 1 && (!wcscmp(argv[1], L"--prepare") || !wcscmp(argv[1], L"--play"))) {
+		int result = launcher_run(cmdline, argc, argv);
+		LocalFree(argv);
+		return result;
+	}
+	if (argv) LocalFree(argv);
 	hinst = hi;
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

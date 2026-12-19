@@ -158,7 +158,9 @@ def main():
     if lic:
         check(lic.is_file(), "Licence file missing")
     check(lic or not (game/"sce_pfs").exists(), "Select the matching work.bin or .rif manually")
-    for src in (home, ROOT, game):
+    data = os.getenv("RECOMPLAUNCHER_DATA")
+    launcher_stage = data and dest == Path(data).resolve() / "cache/build"
+    for src in (home, game) if launcher_stage else (home, ROOT, game):
         check(src != dest and dest not in src.parents and src not in dest.parents, "Choose a separate destination")
     dest.mkdir(parents=True, exist_ok=True)
     import fcntl

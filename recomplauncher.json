@@ -1,0 +1,300 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Tales of Innocence R",
+  "repo": "joao-rab/tales-of-innocence-r-recomp",
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "recommended": {
+      "ram": "16 GB"
+    },
+    "notes": "Vulkan-capable GPU with current drivers. Allow at least 8 GB of free space to build, plus room for your source files and tools."
+  },
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Tales of Innocence R JP 1.00 (PCSG00009)",
+      "help": "Choose your extracted game folder containing eboot.bin and sce_sys/param.sfo. The game data must already be decrypted.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": [
+          "PCSG00009"
+        ]
+      }
+    },
+    {
+      "id": "nativ",
+      "role": "other",
+      "label": "Project Nativ v0.1.6",
+      "help": "Choose the extracted Project Nativ v0.1.6 folder for your platform.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ]
+    },
+    {
+      "id": "firmware",
+      "role": "other",
+      "label": "PS Vita firmware 3.74",
+      "help": "Choose your Vita firmware update (.PUP).",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pup"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "license",
+      "role": "key",
+      "label": "Game license (work.bin or .rif)",
+      "help": "Skip this for a fully decrypted copy. If the game executables still require a license, choose the one that matches your own copy.",
+      "optional": true,
+      "formats": [{"type": "file", "extensions": ["bin", "rif"]}]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "TalesOfInnocenceR-Setup.exe",
+      "TalesOfInnocenceR-linux-x64.AppImage",
+      "Install.sh"
+    ],
+    "args": [
+      "--prepare",
+      "--nativ={input:nativ}",
+      "--game={input:game}",
+      "--pup={input:firmware}",
+      "--license={input:license}"
+    ],
+    "label": "Build Tales of Innocence R from your copy",
+    "keeps_copy": true,
+    "done": [
+      "{data}/game/.ready",
+      "{data}/game/game60.img",
+      "{data}/game/fs/app0/eboot.bin"
+    ]
+  },
+  "start": {
+    "program": [
+      "TalesOfInnocenceR-Setup.exe",
+      "TalesOfInnocenceR-linux-x64.AppImage",
+      "Install.sh"
+    ],
+    "args": [
+      "--play"
+    ],
+    "env": {
+      "RECOMP_SHADER_CACHE": "{data}/cache/shaders"
+    }
+  },
+  "saves": [
+    "{data}/game/fs/savedata0",
+    "{data}/game/settings.ini"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/game"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/game/logs"
+      }
+    ],
+    "mods": [
+      {
+        "path": "{data}/game/textures/import/PCSG00009"
+      }
+    ],
+    "cheats": [
+      {
+        "path": "{data}/game/cheats"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "open": "mods"
+    },
+    {
+      "id": "logs",
+      "label": "Open Logs Folder",
+      "open": "logs"
+    },
+    {
+      "id": "cheats",
+      "label": "Open Cheats Folder",
+      "open": "cheats"
+    }
+  ],
+  "exit_codes": {
+    "72": "Run Easy Setup to build the game before playing."
+  },
+  "config": [
+    {
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/game/settings.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Window mode",
+      "defaults": {
+        "fullscreen": "0"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "defaults": {
+        "render_scale": "1"
+      },
+      "choices": [
+        {
+          "label": "1x (960 Ã— 544)",
+          "set": {
+            "render_scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "render_scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "render_scale": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "render_scale": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "render_scale": "5"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "render_scale": "6"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fsr",
+      "label": "Anti-aliasing",
+      "defaults": {
+        "fsr": "0",
+        "post_aa": "1"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fsr": "0",
+            "post_aa": "0"
+          }
+        },
+        {
+          "label": "FXAA",
+          "set": {
+            "fsr": "0",
+            "post_aa": "1"
+          }
+        },
+        {
+          "label": "FSR 3.1 (experimental)",
+          "set": {
+            "fsr": "1",
+            "post_aa": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "upscaling",
+      "label": "FSR upscaling",
+      "when": {
+        "fsr": "1"
+      },
+      "help": "Requires at least 2x internal resolution.",
+      "defaults": {
+        "fsr_upscale": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fsr_upscale": "0"
+          }
+        },
+        {
+          "label": "Quality",
+          "set": {
+            "fsr_upscale": "1"
+          }
+        },
+        {
+          "label": "Performance",
+          "set": {
+            "fsr_upscale": "2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "defaults": {
+        "volume": "1"
+      },
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 1,
+        "step": 0.05
+      }
+    }
+  ]
+}

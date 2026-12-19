@@ -2,6 +2,8 @@
 
 Experimental. The Linux installer compiles the native game locally. The native Linux build and gameplay still need testing on a Linux host.
 
+The AppImage and tarball both include the RecompLauncher entry points. For Easy Setup, first ensure the Project Nativ Python and compiler dependencies below are installed. You can use `Install.sh --nativ PATH --check` to check them and add `--bootstrap` to build Nativ's toolchain in the user cache.
+
 ## Quick start
 
 If you downloaded Project Nativ as an AppImage, extract it first using the steps below. Open a terminal and start the Tales of Innocence R installer using your package format.

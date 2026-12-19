@@ -8,8 +8,8 @@ on:
       - '.github/workflows/linux-appimage.yml'
       - 'Install.sh'
       - 'package.py'
-          - 'recomplauncher.json'
-          - 'tests/test_launcher.py'
+      - 'recomplauncher.json'
+      - 'tests/test_launcher.py'
       - 'kit/**'
       - 'LINUX.md'
   workflow_dispatch:

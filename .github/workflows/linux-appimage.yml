@@ -8,6 +8,8 @@ on:
       - '.github/workflows/linux-appimage.yml'
       - 'Install.sh'
       - 'package.py'
+      - 'recomplauncher.json'
+      - 'tests/test_launcher.py'
       - 'kit/**'
       - 'LINUX.md'
   workflow_dispatch:
@@ -58,6 +60,25 @@ jobs:
           fi
           VERSION="$version" python3 package.py "$version" --linux-only --appimage
           echo "filename=TalesOfInnocenceR-$version-linux-x64.AppImage" >> "$GITHUB_OUTPUT"
+
+      - name: Check RecompLauncher setup and play entry points
+        env:
+          FILENAME: ${{ steps.package.outputs.filename }}
+        run: |
+          python3 -B -m unittest discover -s tests -p test_launcher.py
+          image="$GITHUB_WORKSPACE/dist/$FILENAME"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract > /dev/null
+          cmp "$GITHUB_WORKSPACE/recomplauncher.json" squashfs-root/recomplauncher.json
+          export RECOMPLAUNCHER_DATA="$RUNNER_TEMP/launcher data"
+          status=0
+          env -u APPIMAGE APPDIR="$PWD/squashfs-root" ./squashfs-root/AppRun --play || status=$?
+          test "$status" -eq 72
+          mkdir -p "$RECOMPLAUNCHER_DATA/game"
+          touch "$RECOMPLAUNCHER_DATA/game/.ready"
+          printf '#!/bin/sh\ntest "$PWD" = "$RECOMPLAUNCHER_DATA/game"\n' > "$RECOMPLAUNCHER_DATA/game/TalesOfInnocenceR"
+          chmod +x "$RECOMPLAUNCHER_DATA/game/TalesOfInnocenceR"
+          env -u APPIMAGE APPDIR="$PWD/squashfs-root" ./squashfs-root/AppRun --play
 
       - name: Check the installer entry point and log
         env:

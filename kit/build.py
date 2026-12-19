@@ -61,7 +61,9 @@ def main():
     print("Game:", *info[:3])
     if info[:3] != ["game", K.TITLE, "1.00"]: fail("Select Tales of Innocence R JP PCSG00009 1.00")
     if not lic and (game/"sce_pfs").is_dir(): fail("Select work.bin or .rif manually / Selecione work.bin ou .rif manualmente.")
-    for source in (home,game,K.KITDIR.parent):
+    data = os.getenv("RECOMPLAUNCHER_DATA")
+    launcher_stage = data and dest == Path(data).resolve() / "cache/build"
+    for source in (home, game) if launcher_stage else (home, game, K.KITDIR.parent):
         if dest == source or dest in source.parents or source in dest.parents: fail("Use a separate install folder")
     marker = dest / ".toir-install"
     if dest.exists() and any(dest.iterdir()) and not marker.is_file(): fail("Choose an empty folder or an existing Innocence R kit installation")

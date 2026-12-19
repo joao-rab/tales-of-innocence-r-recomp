@@ -11,18 +11,48 @@ if [[ -n "${APPIMAGE:-}" ]]; then
 fi
 name='TalesOfInnocenceR'
 title='PCSG00009'
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/tales-nativ/0.1.6"
+case "${1:-}" in
+    --play)
+        : "${RECOMPLAUNCHER_DATA:?}"
+        cd -- "$RECOMPLAUNCHER_DATA/game" || exit 72
+        [[ -f .ready && -x "./$name" ]] || exit 72
+        exec "./$name";;
+    --prepare)
+        : "${RECOMPLAUNCHER_DATA:?}"
+        unset PYTHONHOME PYTHONPATH
+        nativ=''
+        for arg in "$@"; do
+            if [[ "$arg" == --nativ=* ]]; then nativ="${arg#*=}"; fi
+        done
+        [[ -n "$nativ" && -f "$nativ/pipeline/vitarecomp.py" ]] ||
+            { echo 'wrong-input nativ Select Project Nativ v0.1.6.'; exit 2; }
+        if [[ -z "${ATIV_LINUX_TOOLCHAIN:-}" && ! -x "$nativ/toolchain/bin/cc" && -x "$cache/toolchain/bin/cc" ]]; then
+            export ATIV_LINUX_TOOLCHAIN="$cache/toolchain"
+        fi
+        for py in "$nativ/.venv/bin/python" "$nativ/python/bin/python3" "$nativ/python/bin/python" "$cache/venv/bin/python" python3; do
+            if "$py" -B -c 'import capstone, Crypto, tomllib, sys; assert sys.version_info >= (3,11)' 2>/dev/null; then
+                exec "$py" -B -u -X utf8 "$root/kit/launcher.py" "$@"
+            fi
+        done
+        echo 'Install Python 3.11+ with the Nativ dependencies. See LINUX.md.'
+        exit 2;;
+esac
 usage() {
     cat <<EOF
 $name | Linux x86-64 | 60 FPS
 bash Install.sh
 bash Install.sh --nativ PATH --game PATH --pup FILE --license FILE --dest PATH [--keep]
 bash Install.sh --nativ PATH --check [--bootstrap]
+bash Install.sh --prepare --nativ=PATH --game=PATH --pup=FILE
+bash Install.sh --play
 
 No arguments: interactive setup. Leave licence empty only for a decrypted copy.
 --keep       Retain the build and link fs/app0 to it.
 --check      Check dependencies without importing or launching a game.
 --bootstrap  Build Nativ's pinned Linux toolchain in the user cache.
 Missing Python modules are installed in a private virtual environment.
+The launcher modes use RECOMPLAUNCHER_DATA for builds and game data.
 EOF
 }
 case "${1:-}" in -h|--help) usage; exit 0;; esac
@@ -76,7 +106,6 @@ trap 'code=$?; echo "exit=$code"; exit "$code"' EXIT
 [[ -f "$nativ/pipeline/vitarecomp.py" && -f "$nativ/version.txt" ]] || { echo "Missing Project Nativ. See LINUX.md."; exit 1; }
 nativ="$(cd -- "$nativ" && pwd -P)"
 [[ "$(tr -d '[:space:]' < "$nativ/version.txt")" == v0.1.6 ]] || { echo "Requires Project Nativ v0.1.6"; exit 1; }
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/tales-nativ/0.1.6"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 PYTHONUNBUFFERED=1
 unset PYTHONHOME PYTHONPATH
 python=''

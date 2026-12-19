@@ -26,7 +26,7 @@ source = {p: Path(p).read_bytes() for p in tracked if p}
 for name in source:
     if name.lower().endswith((".exe", ".dll", ".ini", ".bin", ".pup", ".img", ".rif", ".log", ".elf")):
         raise SystemExit("Unexpected private or generated file: " + name)
-common = {name: source[name] for name in ("LICENSE", "README.md",
+common = {name: source[name] for name in ("recomplauncher.json", "kit/launcher.py", "LICENSE", "README.md",
           "LINUX.md", "docs/images/setup.png", "kit/kitpaths.py",
           "kit/setup_nativ.py", "kit/prepare_60fps.py", "kit/PCSG00009_60fps.txt")}
 common.update((n, b) for n, b in source.items() if n.startswith("kit/overrides/"))

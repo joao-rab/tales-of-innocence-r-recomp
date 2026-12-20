@@ -1981,7 +1981,8 @@ static int fsr_render_scale(void) {
 	return env >= 0 ? env : gfx_gpu_fsr_internal_scale(rscale, gfx_gpu_fsr_upscale_mode());
 }
 static int fsr_on(void);
-static int fsr_upscaling(void) { return fsr_on() && fsr_forward && fsr_render_scale() > 0 && fsr_render_scale() < rscale; }
+static int innocence_fsr(void);
+static int fsr_upscaling(void) { return fsr_on() && (fsr_forward || innocence_fsr()) && fsr_render_scale() > 0 && fsr_render_scale() < rscale; }
 static void fsr_lo_scale(uint8_t *sx, uint8_t *sy) {   /* the internal scale, its across in proportion to the render scale's (a widened aspect's rscale_x) */
 	const int i = fsr_render_scale(), x = (rscale_x * i + rscale / 2) / rscale;
 	*sx = (uint8_t)(x < 1 ? 1 : x); *sy = (uint8_t)i;
@@ -1989,7 +1990,7 @@ static void fsr_lo_scale(uint8_t *sx, uint8_t *sy) {   /* the internal scale, it
 static TargetEntry *get_target_at(const GfxTarget *t, uint8_t sx, uint8_t sy);
 static TargetEntry *get_target(const GfxTarget *t) {
 	uint8_t sx, sy; target_scale(t->width, t->height, &sx, &sy);
-	if (fsr_upscaling() && t->data == fsr_lo.addr && t->stride == fsr_lo.w && t->height == fsr_lo.h) fsr_lo_scale(&sx, &sy);
+	if (!innocence_fsr() && fsr_upscaling() && t->data == fsr_lo.addr && t->stride == fsr_lo.w && t->height == fsr_lo.h) fsr_lo_scale(&sx, &sy);
 	return get_target_at(t, sx, sy);
 }
 static TargetEntry *get_target_at(const GfxTarget *t, uint8_t sx, uint8_t sy) {
@@ -2817,7 +2818,32 @@ static TargetEntry *scratch_target(const GfxTarget *t) {
  * RECOMP_GPU_NO_ALIAS_SYNC=1: none of it; RECOMP_GPU_ALIAS_LOG=1: each hand-over logged. */
 static uint32_t target_bytes(const TargetEntry *e) { GfxTarget t = target_entry_as_gfx(e); return (uint32_t)gfx_target_bpp(&t) * e->width * e->height; }
 static int target_bpp_entry(const TargetEntry *e) { GfxTarget t = target_entry_as_gfx(e); return gfx_target_bpp(&t); }
-static void target_alias_sync(TargetEntry *e) {
+static int target_blit_scaled(const TargetEntry *from, TargetEntry *to) {
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu());
+	if (!cmd) return 0;
+	SDL_GPUBlitInfo blit = {
+		.source = { .texture = from->color, .w = TSX(from, from->width), .h = TSY(from, from->height) },
+		.destination = { .texture = to->color, .w = TSX(to, to->width), .h = TSY(to, to->height) },
+		.load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_LINEAR
+	};
+	SDL_BlitGPUTexture(cmd, &blit);
+	return SDL_SubmitGPUCommandBuffer(cmd);
+}
+
+/* The promoted buffer owns the display address. The other scale can still be reused. */
+static void target_transfer_ownership(TargetEntry *from, TargetEntry *to) {
+	from->gpu_dirty = 0;
+	from->cpu_dirty = 1;
+	box_none(from);
+	to->cpu_dirty = 0;
+	to->gpu_dirty = 1;
+	to->gen = ++write_clock;
+	to->used = ++target_clock;
+	box_all(to);
+	target_gw_drawn(to);
+}
+
+static void target_alias_sync(TargetEntry *e, int scaled_display) {
 	static int off = -1, log = -1; if (off < 0) { off = getenv("RECOMP_GPU_NO_ALIAS_SYNC") != 0; log = getenv("RECOMP_GPU_ALIAS_LOG") != 0; }
 	if (off || !e || !e->addr) return;
 	uint32_t lo = e->addr, hi = e->addr + target_bytes(e);
@@ -2849,7 +2875,20 @@ static void target_alias_sync(TargetEntry *e) {
 			SDL_CopyGPUTextureToTexture(cp, &src, &dst, TSX(e, e->width), TSY(e, e->height), 1, false);
 			SDL_EndGPUCopyPass(cp); SDL_SubmitGPUCommandBuffer(cmd);
 			e->cpu_dirty = 0; e->gpu_dirty = 1; e->gen = ++write_clock; via_guest = 0; box_all(e); target_gw_drawn(e);
-		} else { sync_why = "(another target over the same memory begins a scene)"; target_download_to_guest(o); via_guest = 1; }
+		} else {
+			/* Innocence R may reuse the displayed buffer at the lower world scale. Keep the
+			 * identical RGBA layout on the GPU when carrying its previous contents over. */
+			if (scaled_display && o->addr == e->addr && o->width == e->width &&
+			    o->height == e->height && o->type == e->type && o->kind == e->kind &&
+			    (e->kind == TK_U8 || e->kind == TK_U8S) && target_blit_scaled(o, e)) {
+				target_transfer_ownership(o, e);
+				via_guest = 0;
+			} else {
+				sync_why = "(another target over the same memory begins a scene)";
+				target_download_to_guest(o);
+				via_guest = 1;
+			}
+		}
 	}
 	if (via_guest) e->cpu_dirty = 1;   /* the last hand-over went through guest memory: reload from there before the first draw */
 	e->alias_in = 1;
@@ -3037,6 +3076,14 @@ static void fsr_update(void) {
 	if (!mv_was && mv_on() && mv_qframe < gpu_frame_no) mv_qframe = gpu_frame_no;   /* (the motion vectors start: their frame count from the presented frames', so frame windows mean the same frames) */
 }
 static int fsr_on(void) { if (fsr_wanted_last < 0) fsr_update(); return fsr_live; }
+static int innocence_fsr(void) {
+	static int innocence = -1;
+	if (innocence < 0) {
+		const char *title = getenv("RECOMP_TITLE");
+		innocence = title && !strcmp(title, "PCSG00009");
+	}
+	return innocence && fsr_on();
+}
 int gfx_gpu_fsr_active(void) { return fsr_on(); }   /* (post.c: no FXAA over FSR's frame) */
 void gfx_gpu_fsr_toggle(void) {
 	if (!gfx_gpu_fsr_supported() && !fsr_wanted()) return;
@@ -3063,9 +3110,12 @@ static int mv_jitter_phases(void) {
 	if (v == -2) { const char *e = getenv("RECOMP_MV_JITTER"); v = e ? atoi(e) : -1; if (v == 1) v = 8; if (v < -1) v = 0; }   /* (-1: not asked for, FSR's) */
 	if (v >= 0) return v;
 	if (!fsr_on()) return 0;   /* (with FSR: on while it is, F4) */
-	/* local (2026-12-14): only while FSR is actually running -- in Tales of Hearts R it never found the frame it works on
-	 * (fsr_run not reached: 0 runs in 3000 frames), and the jitter alone shook the whole picture. The first run starts it */
+	/* Start jittering only once FSR runs. Without its output the jitter would shake the frame. */
 	{ extern uint64_t gfx_gpu_fsr_last_frame(void); const uint64_t lf = gfx_gpu_fsr_last_frame(); if (lf == ~0ull || mv_qframe > lf + 30) return 0; }
+	if (innocence_fsr() && fsr_upscaling()) {
+		const int input = fsr_render_scale();
+		return 8 * rscale * rscale / (input * input);
+	}
 	const int k = fsr_upscaling() ? rscale / fsr_render_scale() : 1; return 8 * k * k;   /* (FSR's 8 * (display / render)^2) */
 }
 static float halton(uint32_t i, uint32_t b) { float f = 1, r = 0; while (i) { f /= (float)b; r += f * (float)(i % b); i /= b; } return r; }
@@ -3097,6 +3147,8 @@ static int mv_scene_log(void) {
 	static long from = -2, to; if (from == -2) { const char *e = getenv("RECOMP_MV_SCENES"); from = -1; if (e && sscanf(e, "%ld-%ld", &from, &to) != 2) from = -1; }
 	return from >= 0 && (long)mv_qframe >= from && (long)mv_qframe <= to;
 }
+static int innocence_fsr_hud;   /* The open scene has started drawing its HUD into the main target. */
+static int innocence_fsr_reduced;   /* The open scene began at the lower world scale. */
 static int mv_scene_no, mv_scene_said;   /* the open scene's number in the frame; it has said it samples the main target */
 static char mv_scene_draws[4096]; static int mv_scene_nd;   /* (the main scene's draws in order: O opaque with motion, B blended, n neither -- where its transparent part begins) */
 static uint32_t mv_jit_draws, mv_jit_scenes, mv_jit_depth_scenes;
@@ -3378,29 +3430,34 @@ static int fsr_reactive(float *threshold, float *value) {   /* RECOMP_FSR_REACTI
 	if (on < 0) { const char *e = getenv("RECOMP_FSR_REACTIVE"); on = !(e && !strcmp(e, "0")); if (e && on) sscanf(e, "%f,%f", &t, &v); }
 	*threshold = t; *value = v; return on;
 }   /* this frame's motion draws in the main target matched to last frame's, and not (a cut: most unmatched) */
-static void fsr_run(TargetEntry *e) {
-	if (fsr_frame == mv_qframe) return;   /* (once a frame) */
-	const DepthEntry *de = mv_main_depth; TargetEntry *mt = (TargetEntry *)mv_main_entry;   /* (e: the colour, mv_lit; mt: the main target, its vectors) */
+static uint64_t innocence_fsr_success = ~0ull;
+static uint32_t innocence_fsr_depth;
+static int fsr_run(TargetEntry *e, TargetEntry *mt, const DepthEntry *de, TargetEntry *display) {
+	if (fsr_frame == mv_qframe) return 0;   /* (once a frame) */
 	const int lit = e != mt;
 	const char *skip = !mt || mt->mv_frame != mv_qframe + 1 ? "its main scene didn't draw this frame" : !mt->mv || !e->color ? "no motion or colour texture" : !de || !de->tex ? "no depth texture"
 	                 : lit && (TSX(e, e->width) != TSX(mt, mt->width) || TSY(e, e->height) != TSY(mt, mt->height)) ? "the lit image isn't the main target's size"
 	                 : lit && e->drawn_frame != gpu_frame_no + 1 ? "the lit image wasn't drawn this frame" : 0;   /* (a multisampled surface's msx/msy are its layout in guest memory: the texture is the target's size) */
-	if (skip) { static uint64_t said = ~0ull; if (said != mv_qframe && (getenv("RECOMP_FSR_DUMP") || getenv("RECOMP_FSR_LOG"))) { said = mv_qframe; fprintf(stderr, "    fsr: frame %llu: not run: %s\n", (unsigned long long)mv_qframe, skip); } return; }
+	if (skip) { static uint64_t said = ~0ull; if (said != mv_qframe && (getenv("RECOMP_FSR_DUMP") || getenv("RECOMP_FSR_LOG"))) { said = mv_qframe; fprintf(stderr, "    fsr: frame %llu: not run: %s\n", (unsigned long long)mv_qframe, skip); } return 0; }
+	float jx, jy;
+	if (display) mv_jitter(mv_qframe, &jx, &jy);
 	fsr_frame = mv_qframe;
 	batch_flush("fsr");
-	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); if (!cmd) return;
+	SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu()); if (!cmd) return 0;
 	static uint64_t last_ns; const uint64_t now = SDL_GetTicksNS(); const float ms = last_ns ? (float)(now - last_ns) / 1e6f : 16.7f; last_ns = now;
-	float jx, jy; mv_jitter(mv_qframe, &jx, &jy);
+	if (!display) mv_jitter(mv_qframe, &jx, &jy);
 	static float sharp = -2; if (sharp == -2) { const char *v = getenv("RECOMP_FSR_SHARPNESS"); sharp = v ? (float)atof(v) : -1.0f; }   /* (RCAS, 0-1; below 0, the default, off: the present's CAS -- the menu's Sharpening -- sharpens the final frame, once) */
 	float rt = 0, rv = 0;
 	static const TargetEntry *fsr_last_color; const int recolor = fsr_last_color && fsr_last_color != e; fsr_last_color = e;   /* (another colour target than last time: its history isn't this one's) */
-	const int cut = recolor || fsr_matched + fsr_unmatched >= 16 && fsr_unmatched * 2 > fsr_matched + fsr_unmatched;   /* (a camera cut or a new place: no history worth blending) */
+	/* Innocence R rotates three display buffers. Their addresses do not mark camera cuts. */
+	const int discontinuity = display ? innocence_fsr_success == ~0ull || innocence_fsr_success + 1 != mv_qframe : recolor;
+	const int cut = discontinuity || fsr_matched + fsr_unmatched >= 16 && fsr_unmatched * 2 > fsr_matched + fsr_unmatched;   /* (a camera cut or a new place: no history worth blending) */
 	n_fsr_cuts += cut;
-	TargetEntry *dest = e;   /* (anti-aliasing alone: the frame back into the target it was drawn in) */
+	TargetEntry *dest = display ? display : e;   /* Native AA writes back to the world target. */
 	uint8_t dsx, dsy; target_scale(e->width, e->height, &dsx, &dsy);
-	if (!lit && (dsx != e->sx || dsy != e->sy)) {   /* upscaling (a forward renderer's: the lit image of a deferred one isn't drawn at the internal scale): the same address's entry at the render scale */
+	if (!display && !lit && (dsx != e->sx || dsy != e->sy)) {   /* upscaling (a forward renderer's: the lit image of a deferred one isn't drawn at the internal scale): the same address's entry at the render scale */
 		GfxTarget tg = target_entry_as_gfx(e);
-		if (!(dest = get_target_at(&tg, dsx, dsy))) return;
+		if (!(dest = get_target_at(&tg, dsx, dsy))) return 0;
 	}
 	const FsrFrame f = { .color = e->color, .depth = de->tex, .motion = mt->mv, .rw = TSX(e, e->width), .rh = TSY(e, e->height), .dest = dest->color, .dw = TSX(dest, dest->width), .dh = TSY(dest, dest->height),
 		.jitter_x = jx, .jitter_y = jy, .frame_ms = ms, .hdr = e->kind != TK_U8 && e->kind != TK_U8S, .inverted = mv_main_inverted, .reset = cut || fsr_restart, .sharpness = sharp,
@@ -3425,6 +3482,7 @@ static void fsr_run(TargetEntry *e) {
 	} else if (timing) { SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd); if (fe) { SDL_WaitForGPUFences(gpu(), true, &fe, 1); SDL_ReleaseGPUFence(gpu(), fe); } t_fsr_ms += (double)(SDL_GetTicksNS() - t0) / 1e6; }
 	else SDL_SubmitGPUCommandBuffer(cmd);
 	if (ok) { dest->gen = ++write_clock; dest->gpu_dirty = 1; dest->cpu_dirty = 0; box_all(dest); target_gw_drawn(dest); dest->used = ++target_clock; n_fsr++; }   /* (the newest over the address: what samples it next gets FSR's frame) */
+	return ok;
 }
 /* the game queued its frame for display (gxm_sony.c's observer through gfx_frame_queued, on the thread that drew it): the
  * motion vectors' frame boundary. Not present: the game draws the next frame's first scenes before the display queue's
@@ -3503,14 +3561,27 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	fgv_last = t->data;   /* (frame generation's motion goes with the frame drawn here last: fgv_snapshot) */
 	scene_hud = hud_scene(t->data); scene_disp_draws = 0;
 	static int no_depth_only = -1; if (no_depth_only < 0) no_depth_only = getenv("RECOMP_GPU_NO_DEPTH_ONLY") != 0;   /* RECOMP_GPU_NO_DEPTH_ONLY=1: depth-only scenes on the software path, as before */
-	scene_entry = t->data ? get_target(t) : t->depth && t->ds_data && t->width && !no_depth_only ? scratch_target(t) : 0;
+	innocence_fsr_reduced = 0;
+	scene_entry = 0;
+	/* Start at full scale until a world/HUD boundary with this depth surface is seen.
+	 * Its colour address rotates through the display buffers. */
+	if (scene_hud && t->depth && t->ds_data && t->ds_data == innocence_fsr_depth &&
+	    t->width == 960 && t->height == 544 && innocence_fsr_success != ~0ull &&
+	    innocence_fsr_success + 1 == mv_qframe && innocence_fsr() && fsr_upscaling()) {
+		uint8_t sx, sy;
+		fsr_lo_scale(&sx, &sy);
+		scene_entry = get_target_at(t, sx, sy);
+		innocence_fsr_reduced = scene_entry != 0;
+	}
+	if (!scene_entry) scene_entry = t->data ? get_target(t) :
+		t->depth && t->ds_data && t->width && !no_depth_only ? scratch_target(t) : 0;
 	scene_first_draw = 1;
 	scene_soft = !scene_entry;
 	scene_depth_entry = 0;
 	scene_sx = scene_entry ? scene_entry->sx : rscale_x; scene_sy = scene_entry ? scene_entry->sy : rscale;   /* (the target's own scale: target_scale) */
 	if (scene_soft) { gfx_soft_begin_scene(t); return; }   /* gfx_gpu_draw hands every draw of this scene to the software path */
 	scene_entry->alias_in = 0;
-	if (scene_entry != &scratch_entry) target_alias_sync(scene_entry);
+	if (scene_entry != &scratch_entry) target_alias_sync(scene_entry, innocence_fsr_reduced);
 	if (scene_entry->drawn_frame != gpu_frame_no + 1) { scene_entry->prev_drawn_frame = scene_entry->drawn_frame; scene_entry->drawn_frame = gpu_frame_no + 1; }   /* (+1: 0 = never) */
 	scene_snap = 0;
 	if (scene_entry != &scratch_entry && scene_entry->self_read) {   /* (same_region_read) */
@@ -3566,7 +3637,9 @@ void gfx_gpu_begin_scene(const GfxTarget *t) {
 	if (scene_entry && (const void *)scene_entry == mv_lit) { mv_lit_index = mv_lit_seen++; mv_lit_ord_cur = mv_ord; }
 	/* the jitter: the main target's scenes, and those on its depth buffer -- unless that's a deferred renderer's lighting
 	 * (mv_lit isn't the main target): its full-screen passes, moved, would read the G-buffer a sub-pixel off */
-	mv_jit_scene = mv_jitter_phases() >= 2 && mv_on() && scene_depth_entry && ((const void *)scene_entry == mv_main_entry || ((const void *)scene_depth_entry == mv_main_depth && (!mv_lit || mv_lit == mv_main_entry || mv_lit_index >= 1)));   /* (a deferred renderer's lit-image scenes after the composite: its transparent geometry) */
+	innocence_fsr_hud = 0;
+	mv_jit_scene = mv_jitter_phases() >= 2 && mv_on() && scene_depth_entry &&
+		(innocence_fsr() ? mv_scene : ((const void *)scene_entry == mv_main_entry || ((const void *)scene_depth_entry == mv_main_depth && (!mv_lit || mv_lit == mv_main_entry || mv_lit_index >= 1))));   /* (a deferred renderer's lit-image scenes after the composite: its transparent geometry) */
 	if (mv_jit_scene) { mv_jitter(mv_qframe, &mv_jx, &mv_jy); mv_jit_scenes++; if ((const void *)scene_entry != mv_main_entry) mv_jit_depth_scenes++; }
 }
 /* a deferred renderer's composite (mv_lit's first scene, unjittered above) also draws meshes again over the G-buffer's
@@ -4528,7 +4601,8 @@ static void bind_unit(const GfxTexture *tex, int unit, SDL_GPUTextureSamplerBind
 	 * declared format, as gfx_soft.c stores it) and the texture decoded from there like
 	 * any other, so every reinterpretation reads the real bytes. */
 	TargetEntry *src_target = 0; uint64_t tb0 = us_now();
-	if (fsr_on() && tex && mv_main_entry && mv_lit && (const void *)scene_entry != mv_lit && (const void *)scene_entry != mv_main_entry && mv_ord > mv_lit_last_ord && tex->data == ((const TargetEntry *)mv_lit)->addr) fsr_run((TargetEntry *)mv_lit);   /* (M4: before the first draw that reads the frame FSR works on, past the scenes that draw it) */
+	if (fsr_on() && !innocence_fsr() && tex && mv_main_entry && mv_lit && (const void *)scene_entry != mv_lit && (const void *)scene_entry != mv_main_entry && mv_ord > mv_lit_last_ord && tex->data == ((const TargetEntry *)mv_lit)->addr)
+		fsr_run((TargetEntry *)mv_lit, (TargetEntry *)mv_main_entry, mv_main_depth, 0);   /* (M4: before the first draw that reads the frame FSR works on, past the scenes that draw it) */
 	TexEntry *te = (tex && tex->data) ? target_view(tex, &src_target) : 0;   /* render-to-texture: a view, the target itself, or guest memory (see target_view) */
 	if (src_target) target_sync_for_gpu(src_target);   /* its newest content may be in guest memory (a software-fallback draw, a replay's restored page): the texture must hold it before being sampled -- sampled stale it was Metal's uninitialised fill, a whole magenta frame */
 	if (!te && !src_target && tex && tex->data) te = get_texture(tex);
@@ -6150,6 +6224,52 @@ void gfx_gpu_build_status(double *wait_ms, double *total_ms, int *inflight) {
 	*total_ms = __atomic_load_n(&build_wait_total, __ATOMIC_RELAXED) / 1e6 + *wait_ms;
 	pthread_mutex_lock(&bq_m); *inflight = bq_inflight - bq_low; pthread_mutex_unlock(&bq_m);   /* (the recipes' prebuilds aren't the game waiting) */
 }
+/* PCSG00009 JP 1.00 appends these depth-independent sprite draws to the
+ * world pass in the same display buffer. */
+static int innocence_hud_draw(const GfxDraw *d) {
+	return !d->depth_write && d->depth_func == 7 && d->blend.present &&
+		((d->vprog == 0x8117361cu && d->fprog == 0x81173530u) ||
+		 (d->vprog == 0x811701acu && d->fprog == 0x811700dcu));
+}
+
+static int innocence_fsr_finish_world(int world) {
+	TargetEntry *input = scene_entry, *output = input;
+	if (innocence_fsr_reduced) {
+		uint8_t sx, sy;
+		target_scale(scene_target.width, scene_target.height, &sx, &sy);
+		batch_flush("Innocence R world before HUD");
+		readbacks_complete(input->addr, input->addr + 1);
+		input->used = ++target_clock;
+		output = get_target_at(&scene_target, sx, sy);
+		if (!output) return 0;
+	}
+	const int ok = world && fsr_run(input, input, scene_depth_entry, output);
+	if (output != input) {
+		/* If temporal FSR cannot produce this frame, a spatial copy still lets the
+		 * HUD render at the requested resolution and preserves the world underneath. */
+		if (!ok && !target_blit_scaled(input, output)) return 0;
+		target_transfer_ownership(input, output);
+		output->depth = output->own_depth;
+		output->prev_drawn_frame = output->drawn_frame;
+		output->drawn_frame = gpu_frame_no + 1;
+		scene_entry = output;
+		scene_sx = output->sx;
+		scene_sy = output->sy;
+		/* The HUD's depth-independent draws get a matching full-size attachment.
+		 * The low-resolution depth remains with the completed world pass. */
+		scene_depth_entry = 0;
+		scene_ds_memory = 0;
+		scene_first_draw = 1;
+		scene_target.ds_force_load = 0;
+		scene_snap = 0;
+		ao_scene = 0;
+	}
+	if (ok && mv_scene_log()) fprintf(stderr, "    fsr: frame %llu: %s before HUD, target %#x, %ux%u -> %ux%u\n",
+		(unsigned long long)mv_qframe, input == output ? "Native AA" : "upscaling", input->addr,
+		TSX(input, input->width), TSY(input, input->height), TSX(output, output->width), TSY(output, output->height));
+	return ok;
+}
+
 void gfx_gpu_draw(const GfxDraw *d) {
 	if (!gpu() || !scene_entry) { if (!gpu() || scene_soft) gfx_soft_draw(d); return; }   /* (no target and no software scene: nothing begun to draw into -- dropped) */
 	disp_note(DISP_DRAWS);
@@ -6158,6 +6278,18 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	/* SCE_GXM_PRIMITIVE_POINTS: point sprites, expanded to quads on the CPU by gfx_soft.c's
 	 * render_points_interp (the pipelines here are triangle lists; a few dozen sprites per prompt).
 	 * Uncharted's swipe prompts draw this way into a widget-sized target (see gfx_soft.c) */
+	const int innocence_aa = innocence_fsr();
+	if (innocence_aa && !innocence_fsr_hud && innocence_hud_draw(d)) {
+		const int world = scene_entry == mv_best && scene_depth_entry == mv_best_depth &&
+			scene_entry->mv_frame == mv_qframe + 1 && scene_entry->mv_n > 1;
+		if (world || innocence_fsr_reduced) {
+			innocence_fsr_hud = 1;
+			if (innocence_fsr_finish_world(world)) {
+				innocence_fsr_success = mv_qframe;
+				innocence_fsr_depth = scene_target.ds_data;
+			}
+		}
+	}
 	g_points_draw = 0;
 	if (gfx_prim_kind(d->prim) == GFX_PRIM_POINTS) {   /* RECOMP_GPU_NO_POINTS=1 drops them instead: the A/B of what the fallback costs (the target comes down and goes back up around each point draw) */
 		static int no_points = -1, soft_points = -1; if (no_points < 0) { no_points = getenv("RECOMP_GPU_NO_POINTS") != 0; soft_points = getenv("RECOMP_GPU_SOFT_POINTS") != 0; }
@@ -6436,9 +6568,9 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	 * without them FSR moved the glass with what's behind it, and the reactive mask then left it the raw jittered frame,
 	 * which shimmered. A real depth comparison only (the motion pass tests "or equal"), and no full-screen quad (its zero
 	 * motion would cover the scene's) */
-	const int lit_after = (const void *)scene_entry == mv_lit && mv_lit != mv_main_entry && mv_lit_index >= 1 && mv_main_entry && d->count > 6
+	const int lit_after = !innocence_aa && (const void *)scene_entry == mv_lit && mv_lit != mv_main_entry && mv_lit_index >= 1 && mv_main_entry && d->count > 6
 	                      && (d->depth_func == 1 || d->depth_func == 3 || d->depth_func == 4 || d->depth_func == 6);   /* (GXM LESS, LESS_EQUAL, GREATER, GREATER_EQUAL) */
-	const int mv_want = mv_scene && (pipe->depth_write || lit_after) && pipe->has_depth && pipe->depth_ok && !fs->fzero && !g_points_draw && !g_lines_draw && !(d->blend.present && (d->blend.color_func || d->blend.alpha_func));
+	const int mv_want = mv_scene && !innocence_fsr_hud && (pipe->depth_write || lit_after) && pipe->has_depth && pipe->depth_ok && !fs->fzero && !g_points_draw && !g_lines_draw && !(d->blend.present && (d->blend.color_func || d->blend.alpha_func));
 	const uint32_t *mv_psa = 0; uint32_t mv_pwin[8][4]; int mv_npwin = 0; const uint8_t *mv_psrc[8];
 	if (mv_want) {
 		uint32_t csa[256]; for (int i = 0; i < 256; i++) csa[i] = vdraw.sa[i].u;
@@ -6573,7 +6705,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 		}
 	}
 	{ float rt, rv;   /* (FSR's opaque-only image: before the first draw after the main scene's opaque ones, once a frame) */
-	  if (fsr_on() && fsr_reactive(&rt, &rv) && fsr_opaque_frame != mv_qframe + 1 && (((const void *)scene_entry == mv_main_entry && mv_lit == mv_main_entry && !mv_want && scene_entry->mv_frame == mv_qframe + 1 && scene_entry->mv_n)
+	  if (!innocence_aa && fsr_on() && fsr_reactive(&rt, &rv) && fsr_opaque_frame != mv_qframe + 1 && (((const void *)scene_entry == mv_main_entry && mv_lit == mv_main_entry && !mv_want && scene_entry->mv_frame == mv_qframe + 1 && scene_entry->mv_n)
 	      || ((const void *)scene_entry == mv_lit && mv_lit != mv_main_entry && mv_lit_index >= 1 && !mv_want)) && fsr_opaque_for(scene_entry)) {
 		BatchEvent *ev = batch_event(); ev->src = scene_entry->color; ev->dst = fsr_opaque; ev->w = TSX(scene_entry, scene_entry->width); ev->h = TSY(scene_entry, scene_entry->height);
 		fsr_opaque_frame = mv_qframe + 1;
@@ -6592,7 +6724,7 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	if (mv_want && !b->hud && mv_target(mvt) && TSX(mvt, mvt->width) == TSX(scene_entry, scene_entry->width) && TSY(mvt, mvt->height) == TSY(scene_entry, scene_entry->height)) {
 		b->mv = 1; batch.mv = mvt->mv;   /* drawn again in the motion pass (mv_on) */
 		{ const SDL_GPUCompareOp op = conv_cmp(pipe->depth_func); if (op == SDL_GPU_COMPAREOP_GREATER || op == SDL_GPU_COMPAREOP_GREATER_OR_EQUAL) mv_votes_inv++; else if (op == SDL_GPU_COMPAREOP_LESS || op == SDL_GPU_COMPAREOP_LESS_OR_EQUAL) mv_votes_fwd++; }
-		if ((const void *)scene_entry == mv_main_entry) { if (mv_psa) fsr_matched++; else fsr_unmatched++; }   /* (FSR's cut test) */
+		if (innocence_aa || (const void *)scene_entry == mv_main_entry) { if (mv_psa) fsr_matched++; else fsr_unmatched++; }   /* (FSR's cut test) */
 		if (mvt->mv_frame != mv_qframe + 1) { mvt->mv_frame = mv_qframe + 1; mvt->mv_n = 0; mvt->mv_ew = mvt->mv_eh = 0; batch.mv_clear = 1; }   /* (its first this frame: the pass clears) */
 		if (!lit_after && ++scene_entry->mv_n > mv_best_n) { mv_best_n = scene_entry->mv_n; mv_best = scene_entry; mv_best_depth = scene_depth_entry; }
 	}
@@ -6608,8 +6740,8 @@ void gfx_gpu_draw(const GfxDraw *d) {
 	if (fetch_ev >= 0 && !b->hud) fetch_narrow(d, vs, &batch.ev[fetch_ev], vw, sx0, sy0, sx1, sy1);
 	b->vp = vp2; b->sc = (SDL_Rect){ sx0 * scene_sx, sy0 * scene_sy, (sx1 - sx0) * scene_sx, (sy1 - sy0) * scene_sy };
 	if (b->mv) { const float ex = fmaxf(vp2.x, vp2.x + vp2.w), ey = fmaxf(vp2.y, vp2.y + vp2.h); if (ex > mvt->mv_ew) mvt->mv_ew = ex; if (ey > mvt->mv_eh) mvt->mv_eh = ey; }   /* (the scene's extent in its motion target: fgv_snapshot) */
-	if (mv_jit_scene && !b->hud) { b->vp.x += mv_jx; b->vp.y += mv_jy; mv_jit_draws++; }   /* (M3 jitter: the motion pass draws with the same viewport, its depth test agrees) */
-	else if (!b->hud && composite_mesh(d, pipe)) { float jx, jy; mv_jitter(mv_qframe, &jx, &jy); b->vp.x += jx; b->vp.y += jy; mv_jit_draws++; }
+	if (mv_jit_scene && !b->hud && !innocence_fsr_hud) { b->vp.x += mv_jx; b->vp.y += mv_jy; mv_jit_draws++; }   /* (M3 jitter: the motion pass draws with the same viewport, its depth test agrees) */
+	else if (!innocence_aa && !b->hud && composite_mesh(d, pipe)) { float jx, jy; mv_jitter(mv_qframe, &jx, &jy); b->vp.x += jx; b->vp.y += jy; mv_jit_draws++; }
 	b->vring_off = vring_off; b->vbytes = vbytes; b->iring_off = iring_off; b->nidx = nverts; b->first_vertex = first_vertex; b->isize = isize; b->ibytes = 4 * iwords;
 	b->wring = nwin > 0;
 	memcpy(b->tsb, tsb, (size_t)ntsb * sizeof tsb[0]);

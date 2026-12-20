@@ -200,7 +200,8 @@ static void kb_reload(void) {   /* the bindings from settings (at start, and whe
 	for (int i = 0; i < KB_N; i++) {
 		char b[48]; const char *name = settings_str(kb_binds[i].key, kb_binds[i].def, b, sizeof b);
 		SDL_Keycode k = SDL_GetKeyFromName(name);
-		kb_binds[i].kc = k != SDLK_UNKNOWN ? k : SDL_GetKeyFromName(kb_binds[i].def);
+		/* An empty value clears a binding displaced by another action. */
+		kb_binds[i].kc = *name && k == SDLK_UNKNOWN ? SDL_GetKeyFromName(kb_binds[i].def) : k;
 	}
 	char sb[16]; shoulders_swapped = !strcmp(settings_str("shoulder_buttons", "bumpers", sb, sizeof sb), "bumpers");
 	char pb[32]; pb_resolve(&pbind, pb_get, pb, shoulders_swapped); pb_loaded = 1;

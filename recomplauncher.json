@@ -184,7 +184,7 @@
       },
       "choices": [
         {
-          "label": "1x (960 Ã— 544)",
+          "label": "1x (960 × 544)",
           "set": {
             "render_scale": "1"
           }

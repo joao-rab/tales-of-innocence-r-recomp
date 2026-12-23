@@ -17,7 +17,7 @@
       "id": "game",
       "role": "game",
       "label": "Tales of Innocence R JP 1.00 (PCSG00009)",
-      "help": "Choose your extracted game folder containing eboot.bin and sce_sys/param.sfo. The game data must already be decrypted.",
+      "help": "Choose your extracted game folder containing eboot.bin and sce_sys/param.sfo.",
       "formats": [
         {
           "type": "folder"
@@ -59,7 +59,7 @@
       "id": "license",
       "role": "key",
       "label": "Game license (work.bin or .rif)",
-      "help": "Skip this for a fully decrypted copy. If the game executables still require a license, choose the one that matches your own copy.",
+      "help": "Usually not needed: the work.bin inside your game folder is used. Choose one only if it is missing.",
       "optional": true,
       "formats": [{"type": "file", "extensions": ["bin", "rif"]}]
     }

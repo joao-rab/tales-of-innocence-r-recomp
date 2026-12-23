@@ -6,13 +6,13 @@
 
 Build a native PC version of *Tales of Innocence R* from your own PS Vita copy using [Project Nativ](https://github.com/TheLostPantheon/nativ). This kit targets **Japanese version 1.00 (`PCSG00009`)** and applies the 60 FPS patch automatically for exploration and battles. Some menus and movies keep their original timing.
 
-[Windows setup](#windows-setup) · [Translations](#translations) · [Linux setup](#linux-x86-64-experimental) · [Controls](#controls-and-textures) · [Cheats](#cheats) · [Saves](#importing-a-vita3k-save) · [Credits](#credits)
+[Windows setup](#windows-setup) · [Translations](#translations) · [Linux setup](#linux-x86-64-experimental) · [Controls](#controls-and-textures) · [Cheats](#cheats) · [DLC](#dlc-experimental) · [Saves](#importing-a-vita3k-save) · [Credits](#credits)
 
 ![Windows setup for Tales of Innocence R with file selectors, a language menu and a build log](docs/images/setup.png)
 
 ## RecompLauncher
 
-In RecompLauncher, run **Easy Setup** and select your extracted Japanese 1.00 game folder (`PCSG00009`) with decrypted game data, Project Nativ v0.1.6 and your Vita 3.74 firmware PUP. The license is optional. If executables in your copy still require a license, select the matching `work.bin` or `.rif`. A fully decrypted copy can skip that field.
+In RecompLauncher, run **Easy Setup** and select your extracted Japanese 1.00 game folder (`PCSG00009`), Project Nativ v0.1.6 and your Vita 3.74 firmware PUP. The license is optional. If your copy still has `sce_pfs`, setup uses its `sce_sys/package/work.bin`. Select the matching `work.bin` or `.rif` only if that file is missing or if executables in your copy still require a license. A fully decrypted copy can skip that field.
 
 Easy Setup builds the game locally. It keeps a private copy of the input for updates, and the installed game, saves, settings, textures, cheats and logs live under `recompdata/game/`. Build progress appears in the launcher, and the latest build log is in `logs/prepare.log` inside that game folder.
 
@@ -52,7 +52,7 @@ For standalone setup, open `TalesOfInnocenceR-Setup.exe` directly or use the Lin
 PCSG00009\sce_sys\package\work.bin
 ```
 
-Select the license manually each time you open setup. If your copy contains `sce_pfs`, the installer requires the matching license even when an English translation has replaced some files.
+You can leave the License field empty when that file is there. A copy that contains `sce_pfs` still needs the license to build, even when an English translation has replaced some files. Playing the finished game does not need it.
 
 **Keep build files for faster rebuilds** retains `_build` and links `fs\app0` to its game data. If you enable this option, keep `_build` in place. Otherwise, setup moves the data into the install folder and removes the temporary build after success. Back up your saves before reinstalling.
 
@@ -117,6 +117,22 @@ The Recomp has partial support for VitaCheat `.psv` files for JP 1.00. Put your 
 Check an entry to apply it while playing. Every entry starts off when the file loads or reloads. The Recomp supports direct writes (`$0000`, `$0100`, `$0200`) and repeated writes (`$4001`, `$4101`, `$4201`) of 8, 16 or 32 bits. Every write must fit inside the game's writable data segment. The menu shows why an entry is unavailable, including when it uses an unsupported instruction such as a conditional or memory copy, or an address outside that segment. With the community table, 20 of its 33 entries are available. The addresses were checked against the Life Bottle translated executable.
 
 Turning off an entry stops further writes. Values already changed stay changed and can be reflected in your save.
+
+## DLC (experimental)
+
+This method is experimental and has not been tested with a real DLC package. Use an already decrypted DLC folder for the Japanese 1.00 game (`PCSG00009`).
+
+1. Close the game. In your Vita3K data folder, find `ux0/addcont/PCSG00009/<DLC_ID>/`.
+2. Create `fs/addcont0/` inside your Recomp game folder, beside `fs/app0/`. Copy the individual `<DLC_ID>` folder directly into `fs/addcont0/` and keep everything inside it. For RecompLauncher, use `recompdata/game/fs/addcont0/`.
+3. Start the game and check whether the DLC appears. If it fails, open an [issue](https://github.com/joao-rab/tales-of-innocence-r-recomp/issues) with the new `logs/session.log` and the folder layout.
+
+```text
+fs/
+├── app0/
+└── addcont0/
+    └── <DLC_ID>/
+        └── (DLC files, unchanged)
+```
 
 ## Saves and troubleshooting
 

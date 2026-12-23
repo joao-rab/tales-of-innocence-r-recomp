@@ -155,6 +155,11 @@ def main():
     lic = a.license.expanduser().resolve() if a.license else None
     pup = a.pup.expanduser().resolve() if a.pup else None
     check((game/"eboot.bin").is_file(), "Missing eboot.bin")
+    # (kitpaths is imported only after install() sets the work folder, so this is checked here)
+    own = game / "sce_sys/package/work.bin"
+    if not lic and (game / "sce_pfs").is_dir() and own.is_file():
+        lic = own
+        print("Using the game folder's sce_sys/package/work.bin", flush=True)
     if lic:
         check(lic.is_file(), "Licence file missing")
     check(lic or not (game/"sce_pfs").exists(), "Select the matching work.bin or .rif manually")

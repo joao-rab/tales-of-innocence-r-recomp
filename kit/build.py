@@ -60,6 +60,9 @@ def main():
     info = subprocess.check_output([py,"-B",str(home/"pipeline/packs.py"),"info",str(game)],env=env,text=True).split()
     print("Game:", *info[:3])
     if info[:3] != ["game", K.TITLE, "1.00"]: fail("Select Tales of Innocence R JP PCSG00009 1.00")
+    if not lic:
+        lic = K.own_license(game)
+        if lic: print("Using the game folder's sce_sys\\package\\work.bin", flush=True)
     if not lic and (game/"sce_pfs").is_dir(): fail("Select work.bin or .rif manually / Selecione work.bin ou .rif manualmente.")
     data = os.getenv("RECOMPLAUNCHER_DATA")
     launcher_stage = data and dest == Path(data).resolve() / "cache/build"

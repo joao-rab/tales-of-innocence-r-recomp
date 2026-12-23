@@ -25,6 +25,12 @@ MERGED = BUILD / "merged"
 EXE = RECOMP / "TalesOfInnocenceR.exe"
 PATCH60 = KITDIR / "PCSG00009_60fps.txt"
 
+def own_license(game):
+    """The work.bin a NoNpDrm copy carries, used when a PFS-protected copy comes with no licence selected."""
+    path = Path(game) / "sce_sys" / "package" / "work.bin"
+    return path if (Path(game) / "sce_pfs").is_dir() and path.is_file() else None
+
+
 import json, tomllib
 PACK = LIB / "packs" / TITLE / "pack.toml"
 IMAGE = "game60.img"

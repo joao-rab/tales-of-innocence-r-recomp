@@ -83,6 +83,21 @@ class LauncherSetup(unittest.TestCase):
         self.args.license.touch()
         launcher.check_inputs(self.args, self.args.game)
 
+    @patch.object(launcher, "check", return_value=None)
+    @patch.object(launcher.subprocess, "run")
+    def test_pfs_copy_uses_its_own_license(self, info, check):
+        self.args.pup = self.data.parent / "firmware.pup"
+        self.args.pup.write_bytes(b"SCEUF")
+        info.return_value.stdout = "game PCSG00009 1.00"
+        info.return_value.returncode = 0
+        game = self.args.game
+        (game / "sce_pfs").mkdir()
+        with self.assertRaisesRegex(SystemExit, "wrong-input license"):
+            launcher.check_inputs(self.args, game)
+        (game / "sce_sys/package").mkdir()
+        (game / "sce_sys/package/work.bin").touch()
+        launcher.check_inputs(self.args, game)
+
 
 if __name__ == "__main__":
     unittest.main()

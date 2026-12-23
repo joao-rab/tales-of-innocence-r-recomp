@@ -12,7 +12,7 @@ Build a native PC version of *Tales of Innocence R* from your own PS Vita copy u
 
 ## RecompLauncher
 
-In RecompLauncher, run **Easy Setup** and select your extracted Japanese 1.00 game folder (`PCSG00009`) with decrypted game data, Project Nativ v0.1.6 and your Vita 3.74 firmware PUP. The license is optional. If executables in your copy still require a license, select the matching `work.bin` or `.rif`. A fully decrypted copy can skip that field.
+In RecompLauncher, run **Easy Setup** and select your extracted Japanese 1.00 game folder (`PCSG00009`), Project Nativ v0.1.6 and your Vita 3.74 firmware PUP. The license is optional. If your copy still has `sce_pfs`, setup uses its `sce_sys/package/work.bin`. Select the matching `work.bin` or `.rif` only if that file is missing or if executables in your copy still require a license. A fully decrypted copy can skip that field.
 
 Easy Setup builds the game locally. It keeps a private copy of the input for updates, and the installed game, saves, settings, textures, cheats and logs live under `recompdata/game/`. Build progress appears in the launcher, and the latest build log is in `logs/prepare.log` inside that game folder.
 
@@ -52,7 +52,7 @@ For standalone setup, open `TalesOfInnocenceR-Setup.exe` directly or use the Lin
 PCSG00009\sce_sys\package\work.bin
 ```
 
-Select the license manually each time you open setup. If your copy contains `sce_pfs`, the installer requires the matching license even when an English translation has replaced some files.
+You can leave the License field empty when that file is there. A copy that contains `sce_pfs` still needs the license to build, even when an English translation has replaced some files. Playing the finished game does not need it.
 
 **Keep build files for faster rebuilds** retains `_build` and links `fs\app0` to its game data. If you enable this option, keep `_build` in place. Otherwise, setup moves the data into the install folder and removes the temporary build after success. Back up your saves before reinstalling.
 

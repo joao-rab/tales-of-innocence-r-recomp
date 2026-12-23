@@ -47,7 +47,7 @@ bash Install.sh --nativ PATH --check [--bootstrap]
 bash Install.sh --prepare --nativ=PATH --game=PATH --pup=FILE
 bash Install.sh --play
 
-No arguments: interactive setup. Leave licence empty only for a decrypted copy.
+No arguments: interactive setup. Licence may stay empty if the copy is decrypted or has sce_sys/package/work.bin.
 --keep       Retain the build and link fs/app0 to it.
 --check      Check dependencies without importing or launching a game.
 --bootstrap  Build Nativ's pinned Linux toolchain in the user cache.

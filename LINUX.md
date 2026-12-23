@@ -23,7 +23,7 @@ For the `.tar.gz` kit, extract it to a writable folder and run this command from
 bash Install.sh
 ```
 
-Enter paths as plain text, without shell quotes. Press Enter for a displayed default. Select the matching licence yourself. Use a new Linux destination on a filesystem with executable permissions and symlink support. Do not point it at a Windows install.
+Enter paths as plain text, without shell quotes. Press Enter for a displayed default. A copy with `sce_pfs` uses its `sce_sys/package/work.bin` when the licence is left empty. Use a new Linux destination on a filesystem with executable permissions and symlink support. Do not point it at a Windows install.
 
 For terminal automation, adjust the paths below. The script also accepts paths containing spaces.
 

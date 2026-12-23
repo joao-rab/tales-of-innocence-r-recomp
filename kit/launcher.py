@@ -10,14 +10,14 @@ import stat
 import subprocess
 import sys
 
-from kitpaths import IMAGE, TITLE
+from kitpaths import IMAGE, TITLE, own_license
 from setup_nativ import check
 
 KIT = Path(__file__).resolve().parent
 WINDOWS = os.name == "nt"
 PROGRAM = "TalesOfInnocenceR" + (".exe" if WINDOWS else "")
 REQUIRED = [PROGRAM, IMAGE, "fs/app0/eboot.bin"] + (["SDL3.dll"] if WINDOWS else [])
-GAME_ERROR = f"Choose the decrypted Tales of Innocence R JP {TITLE} 1.00 folder."
+GAME_ERROR = f"Choose your Tales of Innocence R JP {TITLE} 1.00 folder."
 
 
 def wrong(input_id, reason):
@@ -108,6 +108,8 @@ def check_inputs(args, game):
         wrong("nativ", problem)
     if args.license and (not args.license.is_file() or args.license.suffix.lower() not in (".bin", ".rif")):
         wrong("license", "Choose the matching work.bin or .rif for this game copy.")
+    if not args.license and (game / "sce_pfs").is_dir() and not own_license(game):
+        wrong("license", "This copy still has PFS data. Choose its work.bin or .rif.")
     if not args.pup or not args.pup.is_file():
         wrong("firmware", "Choose the PS Vita 3.74 firmware update (.PUP).")
     with args.pup.open("rb") as stream:
@@ -148,8 +150,7 @@ def prepare(args, data):
         game = args.game.resolve() if args.game else kept
         if args.game and (game == data or game in data.parents or data in game.parents):
             wrong("game", "Choose your game folder outside recompdata.")
-        if (not (game / "eboot.bin").is_file() or not (game / "sce_sys/param.sfo").is_file()
-                or (game / "sce_pfs").exists()):
+        if not (game / "eboot.bin").is_file() or not (game / "sce_sys/param.sfo").is_file():
             wrong("game", GAME_ERROR)
         print("progress 0.01 Checking the game folder", flush=True)
         version = revision()
@@ -210,6 +211,8 @@ def main():
     for name in ("game", "nativ", "pup", "license"):
         parser.add_argument("--" + name, type=Path, required=name == "nativ")
     args = parser.parse_args()
+    if args.license == Path():  # an optional input left empty
+        args.license = None
     value = os.getenv("RECOMPLAUNCHER_DATA")
     if not value:
         sys.exit("Missing RECOMPLAUNCHER_DATA.")

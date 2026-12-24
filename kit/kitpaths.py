@@ -5,7 +5,8 @@ install folder's _build; without it, _build beside kit/):
 
     <work>/nativ/      the kit's own copy of Project Nativ's tools (setup_nativ.py), with the kit's changes laid over it
     <work>/library/    the player's library: firmware, the decrypted game, its analysis and generated code (ATIV_DUMP)
-    <work>/build/      the 60 FPS code (rate/) and the 60 FPS host objects (merged/)
+    <work>/build/      the 60 FPS code (rate/, with the 120 FPS versions merged in), the 120 FPS code alone (rate120/) and
+                       the host objects (merged/)
 
 Nothing here is the game's: everything under the work folder is made on the player's machine from their own copy.
 """
@@ -24,6 +25,8 @@ RATE = BUILD / "rate"
 MERGED = BUILD / "merged"
 EXE = RECOMP / "TalesOfInnocenceR.exe"
 PATCH60 = KITDIR / "PCSG00009_60fps.txt"
+PATCH120 = KITDIR / "PCSG00009_120fps.txt"   # (the 60 FPS patch and, over it, the 120 FPS changes)
+RATE120 = BUILD / "rate120"
 
 def own_license(game):
     """The work.bin a NoNpDrm copy carries, used when a PFS-protected copy comes with no licence selected."""

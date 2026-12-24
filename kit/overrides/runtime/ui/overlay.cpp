@@ -69,6 +69,9 @@ void display_set_paused(int on);
 /* window.c */
 int window_get_aspect(void); void window_set_aspect(int mode);
 int window_get_fullscreen(void); void window_set_fullscreen(int on);
+int window_vsync_mode(void);
+int display_fps_switchable(void); int display_fps_wanted(void); void display_fps_request(int on);
+
 int window_raw_look(void); void window_set_raw_look(int on);
 int window_controls_count(void);
 int window_gyro_present(void);
@@ -127,6 +130,10 @@ static void ui_scale_update(SDL_Window *win) {
 	if (fabsf(s - g_ui_scale) > 0.001f) { g_ui_scale = s; ui::apply(15.0f, s); }
 }
 static SDL_Window *g_window;   /* the window text input starts on (the text-input dialog) */
+static SDL_GPUDevice *g_device;   /* (the report's GPU name) */
+/* the pause menu's screens: the home (big buttons), the settings (tabs), the cheats and the help */
+enum { VIEW_HOME, VIEW_SETTINGS, VIEW_CHEATS, VIEW_HELP };
+static std::atomic<int> g_view{VIEW_HOME};
 static bool g_has_window;      /* overlay_init was given a real SDL_Window: the platform backend is live */
 /* written by the window thread, read by the game thread (display.c's pause, window.c's audio): atomic,
  * like every other flag that crosses those threads (rscale_req, osd_level_v). g_paused: Game > Pause
@@ -150,7 +157,67 @@ static std::string menu_id(const char *key) {
 	std::string visible(text.substr(0, text.find("##")));
 	return std::string(tr(visible.c_str())) + "###" + key;
 }
-static void menu_row(const char *title, const char *description = nullptr) { ui::row(tr(title), tr(description)); }
+/* ---- settings rows as cards (the 3DS recomps' look): the label on the left, its controls on the right, and the
+ * explanation of the row under the pointer (or the pad's focus) in the panel beside the list */
+static ImFont *g_bold;   /* headings and labels (Segoe UI Semibold when the system has it) */
+static const char *g_help_title, *g_help_text;
+static int g_help_rank;
+static struct { bool open; ImVec2 min; float width, label_bottom, work, content; const char *title, *text; ImDrawListSplitter split; } g_card;
+static void card_end() {
+	if (!g_card.open) return;
+	g_card.open = false;
+	ImGuiWindow *w = ImGui::GetCurrentWindow();
+	const float em = ImGui::GetFontSize(), pad = em * 0.7f;
+	ImGui::EndGroup();
+	const float bottom = fmaxf(ImGui::GetItemRectMax().y, g_card.label_bottom) + pad;
+	w->WorkRect.Max.x = g_card.work; w->ContentRegionRect.Max.x = g_card.content;
+	const ImVec2 min = g_card.min, max(min.x + g_card.width, bottom);
+	bool focus = false;
+	if (GImGui->NavWindow == w && GImGui->NavCursorVisible && GImGui->NavId) {
+		const ImRect r = ImGui::WindowRectRelToAbs(w, w->NavRectRel[GImGui->NavLayer]);
+		focus = ImRect(min, max).Contains(r.GetCenter());
+	}
+	const bool hover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(min, max);
+	const int rank = focus ? 2 : hover ? 1 : 0;
+	if (rank > g_help_rank) { g_help_rank = rank; g_help_title = g_card.title; g_help_text = g_card.text; }
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	g_card.split.SetCurrentChannel(dl, 0);
+	dl->AddRectFilled(min, max, ui::u32(ui::card), em * 0.65f);
+	dl->AddRect(min, max, ui::u32(focus || hover ? ui::accent : ui::border, focus || hover ? 0.55f : 1.0f), em * 0.65f);
+	g_card.split.Merge(dl);
+	ImGui::SetCursorScreenPos(ImVec2(min.x, bottom));
+	ImGui::Dummy(ImVec2(g_card.width, 0));
+}
+static void menu_row(const char *title, const char *description = nullptr) {
+	card_end();
+	ImGuiWindow *w = ImGui::GetCurrentWindow();
+	const float em = ImGui::GetFontSize(), pad = em * 0.7f;
+	g_card.open = true;
+	g_card.title = tr(title); g_card.text = description && *description ? tr(description) : nullptr;
+	g_card.min = ImGui::GetCursorScreenPos(); g_card.width = ImGui::GetContentRegionAvail().x;
+	g_card.work = w->WorkRect.Max.x; g_card.content = w->ContentRegionRect.Max.x;
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	g_card.split.Split(dl, 2); g_card.split.SetCurrentChannel(dl, 1);
+	const ImVec2 min = g_card.min;
+	ImGui::SetCursorScreenPos(ImVec2(min.x + pad * 1.2f, min.y + pad));
+	ImGui::BeginGroup();
+	w->WorkRect.Max.x = w->ContentRegionRect.Max.x = min.x + g_card.width * 0.38f;
+	ImGui::PushFont(g_bold, 0.0f); ImGui::AlignTextToFramePadding(); ImGui::TextWrapped("%s", g_card.title); ImGui::PopFont();
+	ImGui::EndGroup();
+	g_card.label_bottom = ImGui::GetItemRectMax().y;
+	ImGui::SetCursorScreenPos(ImVec2(min.x + g_card.width * 0.40f, min.y + pad));
+	w->WorkRect.Max.x = w->ContentRegionRect.Max.x = min.x + g_card.width - pad;
+	ImGui::BeginGroup();
+}
+static bool cards_begin(const char *id) { ImGui::PushID(id); return true; }
+static void cards_end() { card_end(); ImGui::PopID(); }
+static void section_label(const char *s) {   /* a group's heading over its cards */
+	card_end();
+	ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.25f));
+	ImGui::PushStyleColor(ImGuiCol_Text, ui::accent);
+	ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.05f); ImGui::TextUnformatted(s); ImGui::PopFont();
+	ImGui::PopStyleColor();
+}
 template <size_t N> static bool menu_segmented(const char *const (&names)[N], int count, int *value) {
 	if (count <= 0) return false;
 	std::string widgets[N];
@@ -160,8 +227,12 @@ template <size_t N> static bool menu_segmented(const char *const (&names)[N], in
 		widgets[i] = menu_id(names[i]); labels[i] = widgets[i].c_str();
 		width += ImGui::CalcTextSize(labels[i], nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
 	}
-	width += (count - 1) * ImGui::GetStyle().ItemSpacing.x * 0.25f;
-	if (width <= ImGui::GetContentRegionAvail().x) return ui::segmented(labels, count, value);
+	width += (count - 1) * ImGui::GetStyle().ItemSpacing.x * 0.7f;
+	const float room = ImGui::GetContentRegionAvail().x;
+	if (width <= room) {
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room - width);
+		return ui::segmented(labels, count, value);
+	}
 	const int selected_index = *value >= 0 && *value < count ? *value : 0;
 	const std::string_view selected(names[selected_index]);
 	const std::string current(selected.substr(0, selected.find("##")));
@@ -175,13 +246,32 @@ template <size_t N> static bool menu_segmented(const char *const (&names)[N], in
 	ImGui::PopID();
 	return changed;
 }
-static bool menu_toggle(const char *id, bool *on) {
+static bool menu_toggle(const char *id, bool *on) {   /* a switch, "Yes" / "No" beside it, at the right edge */
+	ImGuiWindow *w = ImGui::GetCurrentWindow();
+	if (w->SkipItems) return false;
 	ImGui::PushID(id);
-	static const char *const labels[] = {"Off", "On"};
-	int value = *on ? 1 : 0;
-	const bool changed = menu_segmented(labels, 2, &value);
+	const ImGuiID item = w->GetID("switch");
+	const char *word = tr(*on ? "Yes" : "No");
+	const float h = ImGui::GetFrameHeight() * 0.82f, sw = h * 1.9f, gap = h * 0.45f;
+	const float tw = ImGui::CalcTextSize(word).x, width = tw + gap + sw;
+	const float room = ImGui::GetContentRegionAvail().x;
+	if (room > width) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room - width);
+	const ImVec2 p = ImGui::GetCursorScreenPos();
+	const ImRect bb(p, ImVec2(p.x + width, p.y + ImGui::GetFrameHeight()));
+	ImGui::ItemSize(bb);
+	bool changed = false;
+	if (ImGui::ItemAdd(bb, item)) {
+		bool hovered, held;
+		if (ImGui::ButtonBehavior(bb, item, &hovered, &held)) { *on = !*on; changed = true; }
+		ImGui::RenderNavCursor(bb, item);
+		ImDrawList *dl = w->DrawList;
+		const float cy = (bb.Min.y + bb.Max.y) * 0.5f;
+		dl->AddText(ImVec2(p.x, cy - ImGui::GetFontSize() * 0.5f), ui::u32(*on ? ui::accent : ui::muted), word);
+		const ImVec2 a(p.x + tw + gap, cy - h * 0.5f), b(a.x + sw, cy + h * 0.5f);
+		dl->AddRectFilled(a, b, ui::u32(*on ? (hovered ? ui::accent_hi : ui::accent) : (hovered ? ui::border : ui::card_hi)), h * 0.5f);
+		dl->AddCircleFilled(ImVec2(*on ? b.x - h * 0.5f : a.x + h * 0.5f, cy), h * 0.36f, ImGui::GetColorU32(ImVec4(1, 1, 1, *on ? 1.0f : 0.75f)));
+	}
 	ImGui::PopID();
-	if (changed) *on = value != 0;
 	return changed;
 }
 
@@ -200,6 +290,14 @@ int overlay_init(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUTextureFormat
 	japanese.MergeMode = true;
 	japanese.FontDataOwnedByAtlas = false;
 	io.Fonts->AddFontFromMemoryTTF(const_cast<char *>(innocence_menu_font), sizeof innocence_menu_font - 1, 0.0f, &japanese);
+	{	struct stat sb;
+		for (const char *face : {"C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"})
+			if (stat(face, &sb) == 0 && (g_bold = io.Fonts->AddFontFromFileTTF(face))) {
+				io.Fonts->AddFontFromMemoryTTF(const_cast<char *>(innocence_menu_font), sizeof innocence_menu_font - 1, 0.0f, &japanese);
+				break;
+			}
+	}
+	g_device = device;
 	char locale[8]; settings_str("menu_language", "en", locale, sizeof locale);
 	g_menu_language = menu_languages::from_code(locale);
 	ui::apply(15.0f, 1.0f);     /* the launcher's look (ui_theme.h), a point smaller: the menu sits over a 960x544 game */
@@ -231,14 +329,17 @@ static char g_bind_note[96];  /* what the last controller rebind took from anoth
 int overlay_is_open(void) { return g_ctx && g_open; }
 int overlay_cancel_rebind(void) {   /* Escape: a rebind in progress stops, the menu stays (window.c) */
 	if (hk_edit >= 0) { hk_cancel(); return 1; }
-	if (g_rebind < 0 && g_prebind < 0) return 0;
+	if (g_rebind < 0 && g_prebind < 0) {
+		if (g_view != VIEW_HOME && !g_quit_card && !g_layout_card && !g_prep_card) { g_view = VIEW_HOME; return 1; }
+		return 0;
+	}
 	g_rebind = g_prebind = -1; g_prebind_end = 0; return 1;
 }
 /* every pause goes through here: display.c freezes the game's clock for exactly the time the menu is up
  * or Game > Pause is on, whichever lasts longer (overlay_game_paused is what display.c and window.c's
  * audio actually poll) */
 static void apply_pause(void) { display_set_paused(g_open || g_paused); }
-void overlay_open(void) { if (g_ctx) { g_open = true; apply_pause(); } }
+void overlay_open(void) { if (g_ctx) { if (!g_open) g_view = VIEW_HOME; g_open = true; apply_pause(); } }
 void overlay_close(void) {   /* closing the menu resumes: a Game > Pause doesn't outlive it */
 	if (g_layout_card) { g_layout_card = false; g_layout_ask = 0; g_layout_answer = 1; }   /* (Escape on the layout card: touch, the default) */
 	if (g_prep_card) { g_prep_card = false; gfx_gpu_shader_prep_skip(); }   /* (the card closed before the builds were done: Skip) */
@@ -413,8 +514,23 @@ static void menu_language_row(void) {
 	}
 }
 static void page_display(void) {
-	if (!ui::rows_begin("display")) return;
+	if (!cards_begin("display")) return;
+	section_label(tr("Interface"));
 	menu_language_row();
+	section_label(tr("Window"));
+	display_local_rows();
+	if (display_fps_switchable()) {
+		menu_row("Frame rate", "How often the game updates and draws, switched as you play. 120 is experimental: a monitor shows at most its own refresh rate.");
+		static const char *const names[2] = {"60 FPS##fpsm", "120 FPS##fpsm"}; int v = display_fps_wanted();
+		if (menu_segmented(names, 2, &v)) { display_fps_request(v); settings_set_int("fps_mode", v ? 120 : 60); settings_save(); }
+	}
+	menu_row("VSync", "Off: frames go out as they are ready; full screen may tear. Classic: frames wait in a queue for the monitor. No queue: the newest frame at each refresh of the monitor, without holding the game back.");
+	{	static const char *const names[3] = {"Off##vs", "Classic##vs", "No queue##vs"}; int v = window_vsync_mode();
+		if (menu_segmented(names, 3, &v)) { settings_set_int("vsync", v); settings_save(); }
+	}
+	menu_row("Fullscreen");
+	{ bool fs = window_get_fullscreen() != 0; if (menu_toggle("fs", &fs)) window_set_fullscreen(fs ? 1 : 0); }
+	section_label(tr("Picture"));
 	menu_row("Resolution", "The game drawn at a multiple of the Vita's 960 × 544. Higher is sharper; 4× and up want a fast GPU.");
 	{	int rs = gfx_gpu_render_scale_wanted(), mx = gfx_gpu_render_scale_max(), v = rs - 1;   /* (a pick shows at once: it applies at the game's next scene) */
 		static char names[8][16]; const char *labels[8];
@@ -425,7 +541,6 @@ static void page_display(void) {
 		int mw = scale_for_window();
 		if (mw && mw != rs) { ImGui::SameLine(); char l[40]; std::snprintf(l, sizeof l, tr("Match the window (%d×)"), mw); if (ImGui::TextLink(l)) gfx_gpu_render_scale_request(mw); }
 	}
-	display_local_rows();
 	menu_row("Picture fit", "How the picture fills the window.");
 	{ int am = window_get_aspect(); if (menu_segmented(g_aspect_names, 3, &am)) window_set_aspect(am); }
 	menu_row("Widescreen", window_aspect_supported() ? "Shows more of the game at the sides." : "This game has no widescreen support yet.");
@@ -460,8 +575,6 @@ static void page_display(void) {
 			ImGui::EndDisabled();
 		}
 	}
-	menu_row("Fullscreen");
-	{ bool fs = window_get_fullscreen() != 0; if (menu_toggle("fs", &fs)) window_set_fullscreen(fs ? 1 : 0); }
 	if (gfx_gpu_fsr_supported()) {   /* (this game's FSR is verified: the anti-aliasing is a choice) */
 		menu_row("Anti-aliasing", "Smooths jagged edges. FXAA: a light pass on the finished frame. FSR 3.1 (experimental): AMD's temporal anti-aliasing on the 3D world, steadier and cleaner, at a GPU cost; some surfaces may still shimmer.");
 		static const char *const names[3] = {"Off##aam", "FXAA##aam", "FSR 3.1 (experimental)##aam"};
@@ -480,18 +593,6 @@ static void page_display(void) {
 		menu_row("Anti-aliasing", "Smooths jagged edges (FXAA).");
 		{ bool aa = settings_int("post_aa", 1) != 0; if (menu_toggle("aa", &aa)) { settings_set_int("post_aa", aa ? 1 : 0); settings_save(); } }
 	}
-	{	/* local: texture packs, Vita3K's folders and names (texrepl.c) */
-		char imp[512], ex[512]; texrepl_folders(imp, ex, sizeof imp);
-		unsigned na, ne, nr; texrepl_counts(&na, &ne, &nr);
-		menu_row("Custom textures", "Draws the textures in the import folder (a Vita3K texture pack for this game works as it is) instead of the game's.");
-		{ bool on = settings_int("custom_textures", 0) != 0; if (menu_toggle("ctex", &on)) { settings_set_int("custom_textures", on ? 1 : 0); settings_save(); texrepl_request_reload(); } }
-		if (settings_int("custom_textures", 0)) ImGui::TextDisabled(tr("%s: %u files, %u textures replaced"), imp, na, nr);
-		menu_row("Export textures", "Saves every texture the game draws as a PNG named as Vita3K names it, to edit and put in the import folder.");
-		{	static const char *const names[2] = {"Off##etx", "PNG##etx"}; int v = settings_int("export_textures", 0) != 0;
-			if (menu_segmented(names, 2, &v)) { settings_set_int("export_textures", v); settings_save(); texrepl_request_reload(); }
-			if (v) ImGui::TextDisabled(tr("%s: %u textures"), ex, ne);
-		}
-	}
 	menu_row("Sharpening", "Brings back detail lost to scaling and anti-aliasing.");
 	{	float sh = (float)settings_float("sharpen", 0.35) * 100.0f;
 		ImGui::SetNextItemWidth(-FLT_MIN);
@@ -507,10 +608,24 @@ static void page_display(void) {
 	{	static const char *const names[3] = {"Original##sf", "Soft##sf", "Softer##sf"}; int v = settings_int("shadow_filter", 1);
 		if (menu_segmented(names, 3, &v)) { settings_set_int("shadow_filter", v); settings_save(); }
 	}
-	ui::rows_end();
+
+	section_label(tr("Textures"));
+	{	/* local: texture packs, Vita3K's folders and names (texrepl.c) */
+		char imp[512], ex[512]; texrepl_folders(imp, ex, sizeof imp);
+		unsigned na, ne, nr; texrepl_counts(&na, &ne, &nr);
+		menu_row("Custom textures", "Draws the textures in the import folder (a Vita3K texture pack for this game works as it is) instead of the game's.");
+		{ bool on = settings_int("custom_textures", 0) != 0; if (menu_toggle("ctex", &on)) { settings_set_int("custom_textures", on ? 1 : 0); settings_save(); texrepl_request_reload(); } }
+		if (settings_int("custom_textures", 0)) ImGui::TextDisabled(tr("%s: %u files, %u textures replaced"), imp, na, nr);
+		menu_row("Export textures", "Saves every texture the game draws as a PNG named as Vita3K names it, to edit and put in the import folder.");
+		{	static const char *const names[2] = {"Off##etx", "PNG##etx"}; int v = settings_int("export_textures", 0) != 0;
+			if (menu_segmented(names, 2, &v)) { settings_set_int("export_textures", v); settings_save(); texrepl_request_reload(); }
+			if (v) ImGui::TextDisabled(tr("%s: %u textures"), ex, ne);
+		}
+	}
+	cards_end();
 }
 static void page_performance(void) {
-	if (!ui::rows_begin("perf")) return;
+	if (!cards_begin("perf")) return;
 	menu_row("On-screen stats", "Frame rate and timings drawn over the game.");
 	{ static const char *const names[3] = {"Off##osd", "FPS##osd", "Full##osd"}; int lvl = metrics_osd_level(); if (menu_segmented(names, 3, &lvl)) set_osd(lvl); }
 	menu_row("Stats size", "The on-screen stats' text, beside the menu's own size.");
@@ -529,11 +644,11 @@ static void page_performance(void) {
 	menu_row("Frame rate now");
 	{ char b[48]; std::snprintf(b, sizeof b, "%.0f fps", metrics_fps());
 	  ImGui::PushFont(nullptr, ImGui::GetFontSize() * 1.6f); ImGui::TextUnformatted(b); ImGui::PopFont(); }
-	ui::rows_end();
+	cards_end();
 }
 static void page_audio(void) {
 	prefs_load();
-	if (!ui::rows_begin("game")) return;
+	if (!cards_begin("game")) return;
 	{	static const char *labels[1 + game_language_count]; static int keys[1 + game_language_count], n = -1;   /* (the languages the game was checked in) */
 		if (n < 0) { n = 1; labels[0] = "Automatic (English)"; keys[0] = -1; for (int i = 0; i < game_language_count; i++) if (game_language_allowed(game_languages[i].key)) { labels[n] = game_languages[i].label; keys[n++] = i; } }
 		if (n > 1) {
@@ -603,10 +718,9 @@ static void page_audio(void) {
 	}
 	menu_row("Volume");
 	{ float pct = P.vol * 100.0f; ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##vol", &pct, 0.0f, 100.0f, "%.0f%%")) set_volume(pct / 100.0f); }
-	ui::rows_end();
+	cards_end();
 }
 extern "C" int camera_light(void); extern "C" void camera_light_set(int on);
-static void section_label(const char *s) { ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.4f)); ImGui::PushStyleColor(ImGuiCol_Text, ui::accent); ImGui::TextUnformatted(s); ImGui::PopStyleColor(); }
 static void reference_table(const char *id, int (*count)(void), void (*row)(int, const char **, const char **, const char **)) {
 	if (!ImGui::BeginTable(id, 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
 	ImGui::TableSetupColumn(tr("Action")); ImGui::TableSetupColumn(tr("Keyboard and mouse")); ImGui::TableSetupColumn(tr("Controller"));
@@ -662,7 +776,7 @@ static void page_shortcuts(void) {
 static void page_controls(void) {
 	prefs_load();
 	section_label(tr("Input"));
-	if (ui::rows_begin("input")) {
+	if (cards_begin("input")) {
 		menu_row("Play with", window_kbm_active() ? "Keyboard and mouse in use. Hold Alt (Option) to free the cursor -- it is then the touch screen."
 		                                          : "Controller in use. Automatic follows the last device you touch.");
 		{	static const char *const ids[3] = {"auto", "pad", "kbm"}, *const names[3] = {"Automatic##in", "Controller##in", "Keyboard & mouse##in"};
@@ -692,10 +806,10 @@ static void page_controls(void) {
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##tcs", &P.tcs, 0.25f, 3.0f, "%.2f×")) set_tcs(P.tcs);
 		menu_row("Stick deadzone", "How far a controller's stick moves before the game sees it: raise it if the camera or your character drifts on its own.");
 		ImGui::SetNextItemWidth(-FLT_MIN); if (ImGui::SliderFloat("##dz", &P.deadzone, 0.0f, 50.0f, "%.0f%%")) set_deadzone(P.deadzone);
-		ui::rows_end();
+		cards_end();
 	}
 	section_label(tr("Motion"));
-	if (ui::rows_begin("motion")) {
+	if (cards_begin("motion")) {
 		menu_row("Gyro", window_gyro_present() ? "This controller has one: it stands in for the Vita's motion sensor." : "This controller has no gyro. Tilt sections use the keys or the left stick.");
 		{ bool on = P.gyro != 0; if (menu_toggle("gy", &on)) set_gyro(on); }
 		menu_row("A level controller is a Vita held", "Upright, as in your hands, or flat on a table.");
@@ -711,7 +825,7 @@ static void page_controls(void) {
 			if (menu_segmented(names, 3, &v)) { settings_set_str("camera", ids[v]); settings_save(); }
 			if (v == 0) { bool lit = camera_light() != 0; ImGui::SameLine(); ImGui::TextDisabled(tr("lamp")); ImGui::SameLine(); if (menu_toggle(tr("lamp"), &lit)) camera_light_set(lit ? 1 : 0); }
 		}
-		ui::rows_end();
+		cards_end();
 	}
 	section_label(tr("Buttons"));
 	window_set_pad_labeller(pad_input_label);
@@ -745,10 +859,10 @@ static void page_controls(void) {
 	else if (g_bind_note[0]) ImGui::TextDisabled("%s", g_bind_note);
 	if (ImGui::Button(menu_id("Reset keys to the defaults").c_str())) { window_kb_reset(); g_rebind = -1; }
 	ImGui::SameLine(); if (ImGui::Button(menu_id("Reset controller buttons").c_str())) { window_pad_reset(); g_prebind = -1; g_prebind_end = 0; g_bind_note[0] = 0; }
-	if (ui::rows_begin("bindscope")) {
+	if (cards_begin("bindscope")) {
 		menu_row("Different buttons for this game", "Off: every game uses the same keys and controller buttons. On: this game keeps its own, starting from the ones now.");
 		{ bool own = window_binds_own() != 0; if (menu_toggle("bo", &own)) window_binds_set_own(own ? 1 : 0); }
-		ui::rows_end();
+		cards_end();
 	}
 	section_label(tr("The game's controls"));
 	reference_table("controls", window_controls_count, window_controls_row);
@@ -775,106 +889,286 @@ static void page_cheats(void) {
 	ImGui::SameLine();
 	ImGui::TextDisabled("%s", CHEATS_PATH);
 	if (error) ImGui::TextWrapped("%s", tr(error));
+	ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.2f));
 	for (int i = 0; i < innocence_cheats_count(); i++) {
 		const InnocenceCheat cheat = innocence_cheat_info(i);
 		bool enabled = cheat.enabled != 0;
 		ImGui::PushID(i);
+		menu_row(cheat.name, cheat.error);
 		ImGui::BeginDisabled(cheat.error != nullptr);
-		if (ImGui::Checkbox("##enabled", &enabled)) {
+		if (menu_toggle("cheat", &enabled)) {
 			innocence_cheat_enable(i, enabled);
 		}
 		ImGui::EndDisabled();
-		ImGui::SameLine();
-		ImGui::TextWrapped("%s", cheat.name);
-		if (cheat.error) ImGui::TextDisabled("%s", tr(cheat.error));
+		card_end();
 		ImGui::PopID();
 	}
 }
 
-/* ---- the full menu (build_ui): a panel over the paused, dimmed game -- the game's name and a Paused chip, the
- * sections down the side, the page, and Resume / Capture / Quit at the foot */
+/* ---- the full menu (build_ui), laid out as the 3DS recomps': over the dimmed, paused game, a home screen (the big
+ * buttons, the shortcuts beside them), and from it the settings (tabs, the options as cards, the explanation in a side
+ * panel, Done), the cheats and the help */
 enum { TAB_DISPLAY, TAB_PERF, TAB_AUDIO, TAB_CONTROLS, TAB_SHORTCUTS, TAB_CHEATS, TAB_HELP, TAB_N };
+enum { TAB_SETTINGS_N = TAB_SHORTCUTS + 1 };
 static const char *const g_tab_names[TAB_N] = {"Display", "Performance", "Audio", "Controls", "Shortcuts", "Cheats", "Help"};
 static const char *const g_tab_blurbs[TAB_N] = {"Resolution, picture and image quality", "Frame rate and on-screen stats",
 	"Game volume", "Keyboard, mouse, controller, gyro and camera", "Select a key or controller binding to change it.",
 	"Toggle VitaCheat codes for JP 1.00", nullptr};
 
-static int g_select_tab = -1;   /* the bar asked for this page (open_page): selected on the menu's next frame, then -1 */
+static int g_select_tab = -1;   /* the bar asked for this page (open_page): shown on the menu's next frame, then -1 */
 static int g_section = TAB_DISPLAY;
-static void open_page(int tab) { g_select_tab = tab; overlay_open(); }
-static void build_ui(void) {
+static void open_page(int tab) { overlay_open(); g_select_tab = tab; }
+
+static const ImGuiWindowFlags MENU_WINDOW = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+	ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+static void menu_window_begin(const char *id, ImVec2 size, ImGuiWindowFlags extra = 0) {
 	ImGuiIO &io = ImGui::GetIO();
 	const float em = ImGui::GetFontSize();
-	if (g_select_tab >= 0) { g_section = g_select_tab; g_select_tab = -1; }
-	ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ui::u32(ui::bg, 0.62f));   /* the paused game, dimmed behind */
-	const float W = io.DisplaySize.x - 2 * em < 58 * em ? io.DisplaySize.x - 2 * em : 58 * em;
-	const float H = io.DisplaySize.y - 2 * em < 38 * em ? io.DisplaySize.y - 2 * em : 38 * em;
 	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
+	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 1.2f, em));
 	ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::surface);
-	ImGui::Begin("##menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+	ImGui::Begin(id, nullptr, MENU_WINDOW | extra);
 	ImGui::PopStyleColor();
-	/* header: the game, Paused, Resume */
-	{	ui::heading(INNOCENCE_RECOMP_TITLE, em * 1.35f);
-		ImGui::SameLine(0, em * 0.7f); ImGui::SetCursorPosY(ImGui::GetCursorPosY() + em * 0.18f); ui::chip(tr("Paused"), ui::accent);
-		float rw = ImGui::CalcTextSize(tr("Resume")).x + ImGui::GetStyle().FramePadding.x * 2;
-		ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - rw);
-		if (ui::primary_button(menu_id("Resume").c_str())) overlay_close();
-	}
-	ImGui::Dummy(ImVec2(0, em * 0.2f));
-	const float foot = ImGui::GetFrameHeightWithSpacing() + em * 0.9f;
-	/* the sections; a controller's L1 / R1 (or Ctrl+Tab, Ctrl+Shift+Tab) step them in the sidebar's order -- the sidebar and
-	 * the page are separate panels the D-pad doesn't cross -- and the new page's first row takes the focus */
-	static const int order[TAB_N] = {TAB_DISPLAY, TAB_AUDIO, TAB_CONTROLS, TAB_SHORTCUTS, TAB_CHEATS, TAB_PERF, TAB_HELP};
-	static bool focus_page;
-	if (hk_edit < 0 && !hk_block && !ImGui::IsAnyItemActive()) {
-		const bool ctrl = io.KeyCtrl, shift = io.KeyShift; int step = 0;
-		if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_Tab, false))) step = -1;
-		if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Tab, false))) step = 1;
-		if (step) { int k = 0; while (k < TAB_N - 1 && order[k] != g_section) k++; g_section = order[(k + step + TAB_N) % TAB_N]; focus_page = true; }
-	}
-	ImGui::BeginChild("nav", ImVec2(em * 11.5f, -foot), 0);
-	const float tab_font_size = em * 1.25f;
-	for (int k = 0; k < TAB_N; k++) {
-		int i = order[k]; bool on = g_section == i;
-		ImVec2 p = ImGui::GetCursorScreenPos(); float h = ImGui::GetFrameHeight() * 1.15f, w = ImGui::GetContentRegionAvail().x;
-		ImGui::PushID(i);
-		if (ImGui::InvisibleButton("sec", ImVec2(w, h))) g_section = i;
-		bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-		ImDrawList *dl = ImGui::GetWindowDrawList();
-		if (on || hov) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ui::u32(on ? ui::card_hi : ui::card), ImGui::GetStyle().FrameRounding);
-		if (on) dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.22f), ImVec2(p.x + 3, p.y + h * 0.78f), ui::u32(ui::accent), 2);
-		dl->AddText(ImGui::GetFont(), tab_font_size, ImVec2(p.x + em * 0.9f, p.y + (h - tab_font_size) * 0.5f),
-			ui::u32(on ? ui::text : ui::muted), tr(g_tab_names[i]));
-		ImGui::PopID();
-	}
-	ImGui::EndChild();
-	ImGui::SameLine(0, em * 0.8f);
-	/* the page */
-	ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::bg);
-	ImGui::BeginChild("page", ImVec2(0, -foot), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+	ImGui::PopStyleVar();
+}
+static void bold_text(const char *s, float scale, const ImVec4 &color) {
+	ImGui::PushStyleColor(ImGuiCol_Text, color);
+	ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * scale); ImGui::TextUnformatted(s); ImGui::PopFont();
 	ImGui::PopStyleColor();
-	ui::heading(tr(g_tab_names[g_section]), em * 1.25f);
-	if (const char *blurb = g_tab_blurbs[g_section]) ImGui::TextDisabled("%s", tr(blurb));
-	if (focus_page) { ImGui::SetKeyboardFocusHere(); focus_page = false; }   /* (the page's first control) */
-	ImGui::Dummy(ImVec2(0, em * 0.2f));
-	static void (*const pages[TAB_N])(void) = {page_display, page_performance, page_audio, page_controls, page_shortcuts, page_cheats, page_help};
-	if (g_section != TAB_SHORTCUTS && hk_edit >= 0) hk_cancel();
-	if (g_section != TAB_CONTROLS) { g_rebind = g_prebind = -1; g_prebind_end = 0; }
-	pages[g_section]();
-	ImGui::EndChild();
-	/* the foot */
+}
+static void text_right(const char *s, const ImVec4 &color) {   /* on the current line, against the right edge */
+	const float x = ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(s).x;
+	ImGui::SameLine(x);
+	ImGui::TextColored(color, "%s", s);
+}
+/* one of the home screen's big buttons. kind 0 plain, 1 the accent (Resume), 2 leaving the game */
+static bool big_button(const char *id, const char *label, float width, int kind) {
+	const float em = ImGui::GetFontSize();
+	const std::string full = std::string(label) + "###" + id;
+	const ImVec4 quit_bg(0.204f, 0.118f, 0.149f, 1), quit_hi(0.290f, 0.140f, 0.180f, 1);
+	ImGui::PushStyleColor(ImGuiCol_Button, kind == 1 ? ui::accent : kind == 2 ? quit_bg : ui::card_hi);
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kind == 1 ? ui::accent_hi : kind == 2 ? quit_hi : ImVec4(0.149f, 0.220f, 0.306f, 1));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, kind == 1 ? ui::accent : kind == 2 ? quit_hi : ImVec4(0.180f, 0.263f, 0.365f, 1));
+	ImGui::PushStyleColor(ImGuiCol_Text, kind == 1 ? ui::accent_ink : kind == 2 ? ui::error : ui::text);
+	ImGui::PushStyleColor(ImGuiCol_Border, kind == 1 ? ui::accent : kind == 2 ? quit_hi : ui::border);
+	ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+	ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, em * 0.6f);
+	ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 1.05f);
+	const bool hit = ImGui::Button(full.c_str(), ImVec2(width, em * 2.45f));
+	ImGui::PopFont();
+	ImGui::PopStyleVar(2);
+	ImGui::PopStyleColor(5);
+	return hit;
+}
+static void key_chip(const char *key, const char *what) {
+	const float em = ImGui::GetFontSize();
+	ImGui::PushFont(g_bold, ImGui::GetStyle().FontSizeBase * 0.88f);
+	const ImVec2 ts = ImGui::CalcTextSize(key), p = ImGui::GetCursorScreenPos();
+	const float w = fmaxf(ts.x + em * 0.9f, em * 2.9f), h = em * 1.55f;
+	/* (a long chord leaves no room beside it: the action goes on the line below) */
+	const bool below = w + em * 0.6f + ImGui::CalcTextSize(what).x > ImGui::GetContentRegionAvail().x;
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ui::u32(ui::card_hi), em * 0.4f);
+	dl->AddText(ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), ui::u32(ui::text), key);
+	ImGui::PopFont();
+	ImGui::Dummy(ImVec2(w, h));
+	if (!below) {
+		ImGui::SameLine(0, em * 0.6f);
+		ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (h - ImGui::GetTextLineHeight()) * 0.5f);
+	}
+	ImGui::PushStyleColor(ImGuiCol_Text, ui::muted); ImGui::TextUnformatted(what); ImGui::PopStyleColor();
+}
+/* the home screen's list: every shortcut with something bound to it */
+static void shortcut_list() {
+	if (!hk_loaded) hk_settings(false);
+	for (int i = 0; i < HK_COUNT; i++) {
+		const Shortcut &s = shortcuts[i];
+		std::string key = s.key ? SDL_GetKeyName(s.key) : "";
+		if (i == HK_MENU) key += key.empty() ? "Esc" : " / Esc";
+		if (s.first >= 0) {
+			if (!key.empty()) key += " / ";
+			key += pad_input_label(s.first);
+			if (s.second >= 0) { key += " + "; key += pad_input_label(s.second); }
+		}
+		if (!key.empty()) key_chip(key.c_str(), tr(s.label));
+	}
+}
+static double g_report_copied = -1e9;
+static void copy_report() {
+	const char *gpu = "?", *driver = g_device ? SDL_GetGPUDeviceDriver(g_device) : "?";
+	if (g_device) gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(g_device), SDL_PROP_GPU_DEVICE_NAME_STRING, "?");
+	int ww = 0, wh = 0; window_get_size(&ww, &wh);
+	const int rs = gfx_gpu_render_scale_wanted();
+	char fps[24] = "game's own";
+	if (display_fps_switchable()) std::snprintf(fps, sizeof fps, "%d", display_fps_wanted() ? 120 : 60);
+	char b[640];
+	std::snprintf(b, sizeof b, "%s\nSystem: %s, %d threads, %d MB RAM\nGPU: %s (%s)\nFrame rate mode: %s, measured %.0f fps\nVSync: %d\nWindow: %d x %d%s\nResolution: %dx (%d x %d)\n",
+		INNOCENCE_RECOMP_TITLE, SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(), gpu, driver ? driver : "?", fps, metrics_fps(),
+		window_vsync_mode(), ww, wh, window_get_fullscreen() ? " (fullscreen)" : "", rs, 960 * rs, 544 * rs);
+	SDL_SetClipboardText(b);
+	g_report_copied = ImGui::GetTime();
+}
+static void build_home(bool appearing) {
+	ImGuiIO &io = ImGui::GetIO();
+	const float em = ImGui::GetFontSize();
+	const float W = fminf(io.DisplaySize.x - 2 * em, 44 * em), H = fminf(io.DisplaySize.y - em, 31.5f * em);
+	menu_window_begin("##home", ImVec2(W, H));
+	const float top = ImGui::GetCursorPosY();
+	bold_text("Tales of Innocence R", 1.55f, ui::text);
+	const float after = ImGui::GetCursorPosY();
+	ImGui::SetCursorPosY(top + em * 0.6f); ImGui::Dummy(ImVec2(0, 0));
+	std::string paused = tr("Paused");
+	for (char &c : paused) if (c >= 'a' && c <= 'z') c -= 32;
+	text_right(paused.c_str(), ui::muted);
+	ImGui::SetCursorPosY(after - em * 0.25f);
+	bold_text("v" INNOCENCE_VERSION, 0.9f, ui::accent);
 	ImGui::Dummy(ImVec2(0, em * 0.15f));
-	if (ImGui::Button(menu_id("Capture frame").c_str())) g_want_capture = true;
-	ImGui::SameLine(); ImGui::TextDisabled(hk_edit >= 0 ? tr("Esc cancels binding") : tr("L / R: sections    Esc: close"));
 
-	const char *quit = quit_label();
-	float qw = ImGui::CalcTextSize(quit).x + ImGui::GetStyle().FramePadding.x * 2;
-	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - qw);
-	ImGui::PushStyleColor(ImGuiCol_Text, ui::error);
-	if (ImGui::Button(quit)) g_want_quit = true;
-	ImGui::PopStyleColor();
+	const float left = fminf(20 * em, ImGui::GetContentRegionAvail().x * 0.48f);
+	ImGui::BeginChild("buttons", ImVec2(left, 0), ImGuiChildFlags_NavFlattened);
+	const float bw = ImGui::GetContentRegionAvail().x;
+	if (appearing) ImGui::SetKeyboardFocusHere();
+	if (big_button("resume", tr("Resume"), bw, 1)) overlay_close();
+	if (big_button("settings", tr("Settings"), bw, 0)) g_view = VIEW_SETTINGS;
+	if (big_button("cheats", tr("Cheats"), bw, 0)) g_view = VIEW_CHEATS;
+	/* Restart: Windows only. Opened by itself, the game starts its next copy; under RecompLauncher the play program does
+	 * (RECOMP_RELAUNCH, setup/launcher.h), as a copy of the game's own would run outside the launcher */
+#ifdef _WIN32
+	const bool can_restart = std::getenv("RECOMP_RELAUNCH") || (!std::getenv("ATIV_LAUNCHER") && !std::getenv("RECOMPLAUNCHER_DATA"));
+#else
+	const bool can_restart = false;
+#endif
+	if (can_restart)
+	{	static double armed = -1e9;   /* Restart loses unsaved progress: a second press within 4 s does it */
+		const bool sure = ImGui::GetTime() - armed < 4.0;
+		if (big_button("restart", tr(sure ? "Press again to restart" : "Restart"), bw, sure ? 2 : 0)) {
+			if (sure) { g_want_restart = true; armed = -1e9; } else armed = ImGui::GetTime();
+		}
+	}
+	if (big_button("fullscreen", tr("Fullscreen"), bw, 0)) window_set_fullscreen(window_get_fullscreen() ? 0 : 1);
+	if (big_button("help", tr("Help"), bw, 0)) g_view = VIEW_HELP;
+	if (big_button("quit", quit_label(), bw, 2)) g_want_quit = true;
+	ImGui::EndChild();
+	ImGui::SameLine(0, em * 1.3f);
+	ImGui::BeginChild("side", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
+	bold_text(tr("Shortcuts"), 1.05f, ui::accent);
+	/* the list scrolls on its own, so the two report buttons under it always show */
+	ImGui::BeginChild("list", ImVec2(0, -(ImGui::GetTextLineHeightWithSpacing() * 2 + em * 0.8f)), ImGuiChildFlags_NavFlattened);
+	shortcut_list();
+	ImGui::EndChild();
+	ImGui::Dummy(ImVec2(0, em * 0.2f));
+	ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+	ImGui::PushStyleColor(ImGuiCol_Text, ui::muted);
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, em * 0.1f));
+	ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.88f);
+	const bool copied = ImGui::GetTime() - g_report_copied < 3.0;
+	if (ImGui::Button((std::string(tr(copied ? "Copied" : "Copy information for a report")) + "###report").c_str())) copy_report();
+	if (ImGui::Button(menu_id("Capture frame").c_str())) g_want_capture = true;
+	ImGui::PopFont();
+	ImGui::PopStyleVar();
+	ImGui::PopStyleColor(2);
+	ImGui::EndChild();
 	ImGui::End();
+}
+/* the settings, the cheats and the help: a heading, (tabs), the body, Done */
+static void build_screen(bool appearing) {
+	ImGuiIO &io = ImGui::GetIO();
+	const float em = ImGui::GetFontSize();
+	const int view = g_view;
+	const bool settings = view == VIEW_SETTINGS;
+	const float W = fminf(io.DisplaySize.x - 2 * em, 58 * em), H = fminf(io.DisplaySize.y - em, 40 * em);
+	menu_window_begin("##screen", ImVec2(W, H));
+	const int tab = settings ? g_section : view == VIEW_CHEATS ? TAB_CHEATS : TAB_HELP;
+	bold_text(tr(settings ? "Settings" : g_tab_names[tab]), 1.5f, ui::accent);
+	text_right("Tales of Innocence R  \xc2\xb7  v" INNOCENCE_VERSION, ui::muted);
+
+	static bool focus_page;
+	if (appearing) focus_page = true;
+	if (settings) {
+		/* L1 / R1 (or Ctrl+Tab, Ctrl+Shift+Tab) step the tabs */
+		if (hk_edit < 0 && !hk_block && !ImGui::IsAnyItemActive()) {
+			const bool ctrl = io.KeyCtrl, shift = io.KeyShift; int step = 0;
+			if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_Tab, false))) step = -1;
+			if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Tab, false))) step = 1;
+			if (step) { g_section = (g_section + step + TAB_SETTINGS_N) % TAB_SETTINGS_N; focus_page = true; }
+		}
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(em * 0.85f, em * 0.4f));
+		ImGui::PushFont(g_bold, 0.0f);
+		for (int i = 0; i < TAB_SETTINGS_N; i++) {
+			const bool on = g_section == i;
+			if (i) ImGui::SameLine(0, em * 0.4f);
+			ImGui::PushStyleColor(ImGuiCol_Button, on ? ui::accent : ui::card);
+			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? ui::accent_hi : ui::card_hi);
+			ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? ui::accent : ui::card_hi);
+			ImGui::PushStyleColor(ImGuiCol_Text, on ? ui::accent_ink : ui::text);
+			ImGui::PushStyleColor(ImGuiCol_Border, on ? ui::accent : ui::border);
+			if (ImGui::Button((std::string(tr(g_tab_names[i])) + "###tab" + std::to_string(i)).c_str())) g_section = i;
+			ImGui::PopStyleColor(5);
+		}
+		ImGui::PopFont();
+		ImGui::PopStyleVar(2);
+	}
+	{	const ImVec2 p = ImGui::GetCursorScreenPos();   /* the rule under the heading or the tabs */
+		ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y - em * 0.25f), ImVec2(p.x + ImGui::GetContentRegionAvail().x, p.y - em * 0.12f), ui::u32(ui::accent, 0.35f));
+		ImGui::Dummy(ImVec2(0, em * 0.15f));
+	}
+	if (tab != TAB_SHORTCUTS && hk_edit >= 0) hk_cancel();
+	if (tab != TAB_CONTROLS) { g_rebind = g_prebind = -1; g_prebind_end = 0; }
+
+	const float foot = ImGui::GetFrameHeight() * 1.25f + em * 0.7f;
+	const bool panel = tab != TAB_SHORTCUTS;   /* (the shortcuts' table takes the whole width) */
+	const float side = panel ? fminf(17 * em, ImGui::GetContentRegionAvail().x * 0.30f) : 0;
+	g_help_rank = 0; g_help_title = g_help_text = nullptr;
+	static int last_tab = -1;
+	if (last_tab != tab) { ImGui::SetNextWindowScroll(ImVec2(0, 0)); last_tab = tab; }
+	ImGui::BeginChild("body", ImVec2(panel ? -(side + em * 0.9f) : 0, -foot), ImGuiChildFlags_NavFlattened);
+	if (focus_page) { ImGui::SetKeyboardFocusHere(); focus_page = false; }
+	static void (*const pages[TAB_N])(void) = {page_display, page_performance, page_audio, page_controls, page_shortcuts, page_cheats, page_help};
+	pages[tab]();
+	card_end();
+	ImGui::EndChild();
+	if (panel) {
+		ImGui::SameLine(0, em * 0.9f);
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::card);
+		ImGui::BeginChild("explain", ImVec2(0, -foot), ImGuiChildFlags_AlwaysUseWindowPadding);
+		ImGui::PopStyleColor();
+		if (g_help_title && g_help_text) {
+			ImGui::PushFont(g_bold, 0.0f); ImGui::TextWrapped("%s", g_help_title); ImGui::PopFont();
+			ImGui::TextWrapped("%s", g_help_text);
+		} else if (g_tab_blurbs[tab]) ImGui::TextWrapped("%s", tr(g_tab_blurbs[tab]));
+		else ImGui::TextWrapped("%s", INNOCENCE_RECOMP_TITLE);
+		ImGui::EndChild();
+	}
+	/* the foot */
+	ImGui::Dummy(ImVec2(0, em * 0.1f));
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextDisabled("%s", tr(hk_edit >= 0 ? "Esc cancels binding" : settings ? "L / R: tabs    Esc: back" : "Esc: back"));
+	const float dw = fmaxf(ImGui::CalcTextSize(tr("Done")).x + em * 3.0f, 8 * em);
+	ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - dw);
+	if (big_button("done", tr("Done"), dw, 1)) g_view = VIEW_HOME;
+	/* (B on a pad goes back, unless a list is open or a binding is waiting) */
+	if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) && hk_edit < 0 && g_rebind < 0 && g_prebind < 0 && !ImGui::IsAnyItemActive() &&
+	    !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) g_view = VIEW_HOME;
+	ImGui::End();
+}
+static void build_ui(void) {
+	ImGuiIO &io = ImGui::GetIO();
+	if (g_select_tab >= 0) {
+		if (g_select_tab == TAB_CHEATS) g_view = VIEW_CHEATS;
+		else if (g_select_tab == TAB_HELP) g_view = VIEW_HELP;
+		else { g_view = VIEW_SETTINGS; g_section = g_select_tab; }
+		g_select_tab = -1;
+	}
+	ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ui::u32(ui::bg, 0.72f));   /* the paused game, dimmed behind */
+	static int shown = -1; static int last_frame = -10;
+	const int view = g_view, frame = ImGui::GetFrameCount();
+	const bool appearing = view != shown || frame != last_frame + 1;
+	shown = view; last_frame = frame;
+	if (view == VIEW_HOME) { if (hk_edit >= 0) hk_cancel(); g_rebind = g_prebind = -1; g_prebind_end = 0; build_home(appearing); }
+	else build_screen(appearing);
 }
 
 /* ---- the menu bar and everything else the closed state shows (build_closed). All of it runs on the
@@ -1107,7 +1401,7 @@ static void build_toasts(float w, float hgt, double t) {
 		dl->AddRectFilled(p0, ImVec2(p0.x + edge, p1.y), IM_COL32(255, 186, 72, (int)(a * 255)), fs * 0.4f, ImDrawFlags_RoundCornersLeft);
 		dl->AddRect(p0, p1, IM_COL32(255, 255, 255, (int)(a * 40)), fs * 0.4f);
 		float cy = y + pad, cx = x0 + edge + pad;
-		if (q.title[0]) { dl->AddText(font, fs, ImVec2(cx, cy), IM_COL32(255, 196, 92, (int)(a * 255)), q.title); cy += lh; }
+		if (q.title[0]) { dl->AddText(font, fs, ImVec2(cx, cy), IM_COL32(96, 209, 234, (int)(a * 255)), q.title); cy += lh; }
 		for (int k = 0; k < nt; k++) {
 			if (tok[k].brk) continue;
 			const ImVec2 at(cx + tx[k], cy + ty_line[k] * lh);

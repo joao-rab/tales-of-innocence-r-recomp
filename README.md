@@ -6,6 +6,8 @@
 
 Build a native PC version of *Tales of Innocence R* from your own PS Vita copy using [Project Nativ](https://github.com/TheLostPantheon/nativ). This kit targets **Japanese version 1.00 (`PCSG00009`)** and applies the 60 FPS patch automatically for exploration and battles. Some menus and movies keep their original timing.
 
+**120 FPS (experimental):** choose 60 or 120 FPS in *Settings > Display*; the change applies while the game runs. A monitor shows at most its own refresh rate, and some cut-in animations still move at 30 FPS. If something feels wrong at 120, switch back to 60 FPS.
+
 [Windows setup](#windows-setup) · [Translations](#translations) · [Linux setup](#linux-x86-64-experimental) · [Controls](#controls-and-textures) · [Cheats](#cheats) · [DLC](#dlc-experimental) · [Saves](#importing-a-vita3k-save) · [Credits](#credits)
 
 ![Windows setup for Tales of Innocence R with file selectors, a language menu and a build log](docs/images/setup.png)

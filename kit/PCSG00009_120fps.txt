@@ -1,0 +1,380 @@
+# Tales of Innocence R: 60 FPS battles and fields
+# Offsets are from 0x81000000; values are bytes in memory order.
+
+## Frame rate
+# Battle init calls set_battle_fps (code cave in the unreferenced FUN_8100cbf0)
+# instead of the fps setter at 0x8100a2ce. It sets fps to 30 plus one ulp: game
+# logic stays at 30, while present's exact == 30.0 check fails, so it waits one
+# vblank. Menus and other scenes set exactly 30 and stay at 30 FPS.
+0:0xCBF0 9FED010A FDF76BBB 0100F041 9FED010A FDF765BB 00007042
+0:0x3F9A6 CDF723F9
+# Field init calls set_field_fps (same cave) instead, which sets 60. So do the
+# exits of the field menus that run at 60 and then set 30 when they close
+# (FUN_810a2xxx, the save and load menus FUN_810f9c9c and FUN_8110d4d8 and its
+# subclass)
+0:0x7E6B8 8EF7A0FA
+0:0xA3338 69F760FC
+0:0xF9E42 12F7DBFE
+0:0xF9E86 12F7B9FE
+0:0xF9ECC 12F796FE
+0:0x10D654 FFF6D2FA
+0:0x10D6AA FFF6A7FA
+0:0x10D702 FFF67BFA
+0:0x10E14C FEF656FD
+
+## Battle speed
+# Battle time scale 0.5 instead of 1.0, at init and on reset
+0:0x3F9B4 5FF07C50
+0:0x73C64 B6EE000A
+# Character animation step (scale/fps)*scale: divide by 15 instead of fps
+0:0x57BA8 B2EE0E0A
+# Motion frame (FUN_8101031c) is (int)(time*fps + 0.5). At half speed time*fps
+# is a whole number plus 0.5 every other step, so float error decided whether it
+# rounded up, a frame could last 1 or 3 steps instead of 2, and its velocity
+# events applied too often or too rarely: Spada's 虎牙破斬 rose 1.75 too high and
+# ended hovering. Add 0.25 instead, so each frame lasts exactly 2 steps (30 FPS
+# is unchanged)
+0:0x1032C B5EE000A
+# Velocity event mode 2 (FUN_8103494c) sets the velocity to the last update's
+# displacement (vt+0x98: +0x368, velocity * time scale), to keep momentum. At
+# half time scale that halved it each time: a boss's falling loop (烈震雷光撃)
+# fell at -0.375 per update instead of -7 and took 150 frames to land instead
+# of 8. Double it (in place of dead stores to the stack)
+0:0x34982 30EE000A 70EEA00A 31EE011A 85ED090A C5ED0A0A 85ED0B1A
+# Special camera grows its step by scale*1.1 per frame: use 2*sqrt(1.1) so it
+# doesn't shrink to 0 and divide by zero at scale 0.5
+0:0x65D16 43F65E70 C4F20600
+# Battle intro camera (FUN_81070d2c) orbits by 4 degrees and moves +0x1c by 1.11
+# per update, but ends on a scaled timer: halve both steps
+0:0x70D48 0E50
+0:0x70D58 0E70
+# The glow at the stage edge (the battle's model at +0x7b4) steps by its speed
+# / fps, and its speed is 1: edge_glow_step (after shatter_update) sets the
+# speed to the battle time scale first
+0:0x408 D4F81421 C0F85824 11F079B9
+0:0x445CE BBF71BFF
+# Rave gauge (CBattleRaveMgr update, FUN_8103c1ce) works per update: the shown
+# value moves toward the gauge by at most 4 times an ease that grows by 0.1, then
+# the gauge waits 10 updates and drains by FUN_8103bfc6's rate. Move by at most
+# 2, grow the ease by 0.05, wait 20 updates (FUN_8103bdee and FUN_8103bece),
+# and halve the rate (rave_drain, after set_field_fps in FUN_8100cbf0)
+0:0x3C22A F0EE001A
+0:0x3C24C B0EE000A
+0:0x3C252 F8EE001A
+0:0x3C262 B8EE000A
+0:0x3C27A C3F64C51
+0:0x3BE3A 1422
+0:0x3BED8 1423
+0:0xCC08 10B52FF0 DCF9F6EE 000A20EE 200A10BD
+0:0x3C33A D0F765FC
+# Countering an enraged attack gives a rave bonus for 180 * (1 + bonus) updates
+# (FUN_810428cc): use 360
+0:0x4293C C4F2B430
+# Damage numbers (FUN_8102d90a) rise, fade and time out by fixed steps per
+# update. Plain ones (FUN_8102d872): fade by 16 instead of 32 per update and
+# shrink by 0.1 instead of 0.2, start fading out after 44 instead of 22 updates
+# (also when a newer number replaces them, FUN_8102d488) and last 62 instead of
+# 31. damage_update (after rave_drain) runs the other kinds every other frame
+0:0x2D87C 3D28
+0:0x2D88A 2C2A
+0:0x2D88E 1030
+0:0x2D89E 1038
+0:0x2D8B0 C3F6CC50
+0:0x2D53A 5FF02C0E
+0:0x2D55C 2C2A
+0:0xCC18 91F82420 002A18BF 022A0AD0 44F22C12 C8F21712 1268D2F8 3826D207 1CBF0020 704720F0 66BE
+0:0x2DB62 DFF759F8
+
+## Smooth animation
+# Node matrix tracks (FUN_81011384) copied the previous key unless the model enabled
+# interpolation, and never interpolated special nodes like the mystic arte camera,
+# so with keys every 1/30 s bones and the arte camera moved at 30 FPS. Always
+# interpolate between two different keys.
+0:0x114A8 00BF
+0:0x114B0 00BF
+
+## UI and mystic arte cut-ins
+# 2D layout animation player entry (FUN_81025e10): in 60 FPS battles run it every
+# frame at half speed (anim_half, in the unreferenced FUN_810001be)
+0:0x274 44F22C11 C8F21711 0968D1F8 402640F2 0003C4F2 F0139A42 12D010B5 2DED018A 044694ED 068AB6EE 000A28EE 000A84ED 060A00F0 05F884ED 068ABDEC 018A10BD 70B58168 25F0ACBD
+0:0x25E10 DAF730BA
+# Cut-in state (CBattleStateSuperArts update, FUN_8106e582): halve the steps that
+# slide the HUD away and double its frame counts. Not its white fade at the end:
+# fade_frames already doubles it, and doubling it again left it half done when the
+# swirl background disappears
+0:0x6E618 F1EE001A
+0:0x6E63A B1EE001A
+0:0x6E65C F1EE000A
+0:0x6E686 1E2A
+0:0x6E6B4 5028
+0:0x6E3A8 1E28
+# Sprite flipbook player (FUN_81000eec) steps 30 FPS sequences every other frame when
+# fps != 30.0 instead of only when fps == 60.0, which also covers 60 FPS battles
+0:0xF18 C4F2F015
+0:0xF2E 03D0
+# Sprite flipbook draw (FUN_81000f88): on the second showing of a 30 FPS frame, draw
+# each quad halfway to the same quad in the next frame (the one with the same UVs,
+# blend and texture whose first vertex is nearest; flipbook_lerp, after
+# anim_half), and its color halfway too, so cut-ins slide and fade at 60 FPS. The
+# caves return the sum of the two vertices, and the draw's vertex scale
+# (vmov.f32 s1, #0.5) becomes 0.25, so in-between positions keep the half pixel
+0:0x2BC 00B500F0 1AF8B0F9 00C0445F A4445DF8 04EB00F0 D5BE92F8 1AC05419 94F81A40 A4444FEA 5C0C00F0 D3BE4419 B4F90840 B0F90850 2C4400F0 D8BE2DE9 DF501E98 01690029 45D1209A 1C988188 01328A42 3FDA1999 11440B78 11F8011C CBB3229C A9EB4415 05EB4115 B9F90000 B9F90810 4FF40076 0027D5F8 10E0D9F8 10C0E645 1ED1D5F8 14E0D9F8 14C0E645 18D1B5F8 18E0B9F8 18C0E645 12D1B5F9 00E0BEEB 000E48BF CEF1000E B5F908C0 BCEB010C 48BFCCF1 000CE644 B6459CBF 76462F46 2035013B D7D127B1 A7EB0905 BDE8DF50 70470025 BDE8DF50 7047
+0:0x1078 FFF720B9
+0:0x1088 FFF723B9
+0:0x10A2 FFF720B9
+0:0x1080 F5EE000A
+
+## Field speed
+# The field player adds its velocity to its position every frame (FUN_810b002c):
+# add velocity * 30/fps instead (add_scaled, at the start of FUN_810001be), except
+# y, which the ground collision sets to the distance to the ground
+0:0x1C0 44F22C12 C8F21712 126802F5 C862D2ED 001AB3EE 0E2A82EE 212A91ED 000AD0ED 000A40EE 020AC0ED 000A91ED 010AD0ED 010A70EE 800AC0ED 010A91ED 020AD0ED 020A40EE 020AC0ED 020A7047 44F22C12 C8F21712 126802F5 C862D2ED 001AB3EE 0E2A82EE 212A90ED 000AD1ED 001A01EE 820AD0ED 010AD1ED 011A70EE A10A90ED 021AD1ED 021A01EE 821A7047
+0:0xB00D0 50F776F8
+# NPCs (FUN_810aad16) the same way
+0:0xAAD5C 55F730FA
+# The ground probe (FUN_8108c804) casts down from position + velocity, a whole
+# 30 FPS step ahead: going down stairs, characters followed the lower ground
+# ahead and sank into the steps, and going up, the step ahead blocked them like
+# a wall. probe_add (after add_scaled) scales the step like add_scaled
+0:0x8C85C 73F7D6FC
+# Pushing and pulling blocks (FUN_810ae9a8) moves the block and the player with vtable+0xa4 at fps * 0.5 per second
+# (0.5 per update), so at 60 FPS twice as fast: use 30
+0:0xAED86 B3EE0E0A
+# Field camera turns 2 degrees per frame with the right stick (FUN_810a7e9e):
+# turn 1 degree, as fields always run at 60
+0:0xA7F18 48F2E001 C4F2C801
+0:0xA7F30 4FF63521 C3F68E41
+# Field characters turn toward where they face by at most pi/8 per update
+# (FUN_810af988; pi/64 or pi/16 depending on 0x8117e0cc), so they turned, and the
+# compass with them, twice as fast: halve the limits
+0:0xAFD1A C3F64961
+0:0xAFD26 CBF64961
+0:0xAFD9C C3F6C941
+0:0xAFDA8 CBF6C941
+0:0xAFE1A C3F6C951
+0:0xAFE26 CBF6C951
+# The random encounter step (FUN_81083050) adds a fixed step to the encounter
+# counter every update while moving, rolls for a battle past a threshold and
+# counts down the bottle's duration, so battles came twice as fast: its entry
+# branches to encounter_step (after damage_update), which skips it every other frame
+0:0xCC40 44F22C11 C8F21711 0968D1F8 3816C907 1CBF0020 70472DE9 F04176F0 FBB9
+0:0x83050 89F7F6BD
+# Eyes and mouths swap UVs on frame counts: the blink's wait (CEyeAnime update
+# FUN_8113591c) and the eye and mouth flipbook step (FUN_811357f6) count updates,
+# so characters blinked and talked twice as fast: their entries branch to eye_step
+# and face_flipbook_step (in FUN_81008560), which skip them every other frame
+0:0x8560 44F22C11 C8F21711 0968D1F8 3816C907 C16904BF 70B52DF1 D3B919B1 816B09B1 00F001B8 704710B5 44F22C11 C8F21711 0968D1F8 3816C907 C16901D1 2DF12DB9 90ED031A D0ED050A 90ED040A 42680029 816808BF 10BD90F8 21302DF1 46B9
+0:0x13591C D2F620BE
+0:0x1357F6 D2F6C6BE
+# Footsteps (FUN_810ac09e) play when a foot bone dips below a height, then wait
+# 7 updates (10 when model+0x98 is 1) before checking again, so at 60 FPS the
+# wait ended while the foot was still down and each step played twice: double them
+0:0xAC396 1420
+0:0xAC3A0 0E20
+# Script moves (characters walking to a point, camera moves at a speed) set their
+# duration to distance / (speed * fps) with FUN_810b0940, but count it down by dt,
+# so at 60 FPS they took half as long: convert with 30 instead of fps
+0:0xB0940 F3EE0E0A 20EE200A 7047
+# The sorcerer's ring's shot (CFieldShot, update FUN_810b0592) moves at a speed
+# scaled by 30/fps but disappears after 11 updates, so at 60 FPS it went half as
+# far: 22 updates
+0:0xB078C 162A
+# Fades step once per frame: their setup (FUN_81026dba) branches to fade_frames
+# (after add_scaled), which doubles the frame count unless fps is exactly 30, so
+# in fields and battles
+0:0x24C 2DE9F041 44F22C1C C8F2171C DCF800C0 DCF840C6 40F20004 C4F2F014 A44518BF 5B0026F0 A6BD
+0:0x26DBA D9F747BA
+
+## Field menus
+# The menu's character panel steps the gradient it plays behind a portrait when
+# an item is used (FUN_811307a0) by pi/5 then pi/20 per frame: halve both
+0:0x1307DC C3F6A065
+0:0x1307F4 C3F6A055
+# Layout sprites (FUN_8102525a) are placed at whole pixels, so animations that
+# move by under a pixel per frame, like the menu cursor's bob, moved every
+# other frame. layout_subpixel (after face_anim in FUN_81008560) passes the
+# truncated fractions down, and add_subpixel adds them to the vertices before
+# the sprite is submitted (FUN_8101b1c8), which shows with resolution upscaling
+0:0x85C0 10B56DED 03EADDF8 54C090ED 071AD0ED 081A08E0 10B56DED 03EADDF8 40C0B7EE 001AF7EE 001A9CED 210A20EE 01FABDEE CF0AB8EE C00A3FEE 40FA9CED 220A60EE 21FABDEE EF0AB8EE C00A7FEE C0FA4CF6 FE2CC7F6 C07C0EEE 90CADDF8 20C04DF8 04CDDDF8 20C04DF8 04CDDDF8 20C04DF8 04CDDDF8 20C04DF8 04CD1CF0 50FC04B0 FDEC03EA 10BD10B4 1EEE90CA 4CF6FE24 C7F6C074 A44512D1 01F1140C 04249CED 000ADCED 010A30EE 0F0A70EE AF0A8CED 000ACCED 010A0CF1 080C013C EFD110BC 12F077B9
+0:0x252F0 E3F766F9
+0:0x1B394 EDF757F9
+# The world map's location cursor goes through FUN_81025194, which adds its
+# layout's position unscaled and truncated too: layout_subpixel_unscaled
+0:0x25250 E3F7C0F9
+
+## Battle loading
+# The screen shatter into battles plays on the NowLoadingThread (FUN_8102e83e),
+# one update per present. Its loop calls loading_present (after flipbook_lerp),
+# which waits an extra vblank unless fps is exactly 30 or the screen is the
+# shatter. The shatter's vtables point to shatter_update (after it), which runs
+# the update every frame but keeps the update's frame counter at 30 Hz.
+0:0x398 10B508F0 4AFE2169 09680969 40F2D332 C8F20012 91420FD0 44F22C11 C8F21711 0968D1F8 401640F2 0002C4F2 F0129142 02D00120 43F184EF 10BD70B5 04462589 44F22C16 C8F21716 3668D6F8 386606F0 0106052D 03D24EB9 BCF0DEFE 06E0BCF0 DBFE1EB1 2189A942 00D02581 70BD
+0:0x2E85E D1F79BFD
+0:0x16C580 D3030081
+0:0x16C5AC D3030081
+# Halve the update's per-step motion (FUN_810bd1b0): piece speed grows by 0.2
+# instead of 0.8 up to 12 instead of 24, falling pieces move by -8 instead of
+# -16, and spin by pi/64 instead of pi/32 (FUN_810ba44c)
+0:0xBD2E0 B2EE081A
+0:0xBD2E4 C3F64C60
+0:0xBD306 C4F24017
+0:0xBD376 5FF07C54
+0:0xBA576 C3F64950
+
+## 120 FPS
+# Everything above is the 60 FPS patch; the lines below override it (factor 4 over the game's 30 FPS steps).
+# The runtime runs its vblank grid at 120 Hz while this patch is in use (display.c).
+
+# present waits 4 vblanks (of 1/120 s) instead of 2 while fps is exactly 30
+0:0x9022 0420
+0:0x9122 0420
+
+# the frame-rate manager starts at 60: 120
+0:0x8d24 C4F2F020
+0:0x8d98 C4F2F020
+
+# every caller that asks the fps setter (0x8100a2ce) for 60 gets 120: the menus that run at 60, and set_field_fps.
+# The setter branches to a routine in the space of flipbook_lerp, which 120 FPS does not use (see below)
+0:0x2bc 10EE102A0021C4F270218A4203D1C4F2F02100EE101A4FF4C86109F0FFBF
+0:0xa2d4 F5F7F2BF
+
+# Some 60 FPS screens do a step every other update while fps isn't exactly 30: every 4th update, so 30 steps a second
+0:0x2da 44F22C12C8F217121268D2F8382692070CBF01220022625484F0F4BC
+0:0x84cd6 7BF700BB00BF00BF
+0:0x2f6 44F22C10C8F217100068D0F8380680070CBF01200020785485F03ABC
+0:0x85b7e 7AF7BABB00BF00BF
+0:0x312 44F22C10C8F217100068D0F8380680070CBF01200020A3F0E1BF
+0:0xa42e8 5CF713B800BF
+0:0x32c 44F22C13C8F217131B68D3F838369B070CBF01230023A6F022B9
+0:0xa6584 59F7D2BE00BF
+
+# Velocity event mode 2: the displacement times 4 (time scale 0.25)
+0:0x346 30EE000A30EE000A70EEA00A70EEA00A31EE011A31EE011A85ED090AC5ED0A0A85ED0B1A34F016BB
+0:0x34982 CBF7E0BC
+
+# flipbook_lerp is dropped (its space is used above): the cut-ins show their 30 FPS frames as they are
+0:0x1078 B0F900C0
+0:0x1080 F6EE000A
+0:0x1088 92F81AC0
+0:0x10a2 B0F90840
+
+# 30 FPS sprite sequences step every 4th update: a counter instead of a toggle (others still every update)
+0:0xf32 013300BF
+0:0xf3e 0023
+0:0xf42 9B07
+0:0xf44 1FD1
+
+# "every other update" becomes every 4th: eye_step, face_flipbook_step, damage_update, encounter_step
+0:0x856e 8907
+0:0x8596 8907
+0:0xcc32 9207
+0:0xcc4e 8907
+
+# loading_present, rewritten: loading screens wait 3 more vblanks (30 updates/s), the screen shatter 1 more (60
+# updates/s, so its 60 FPS constants and shatter_update stay as above)
+0:0x398 10B508F04AFE44F22C11C8F217110968D1F840160022C4F2F01291420CD021690968096940F2D332C8F2001291420CBF0120032043F184EF10BD
+
+# battle time scale 0.25
+0:0x3f9b4 5FF07A50
+0:0x73c64 B5EE000A
+
+# character animation step: (scale/7.5)*scale
+0:0x57ba8 B1EE0E0A
+
+# motion frame: add 0.625, so each frame lasts exactly 4 steps
+0:0x1032c B6EE040A
+
+# special camera: 4 * 1.1^(1/4)
+0:0x65d16 41F22860
+0:0x65d1a C4F28300
+
+# battle intro camera: 1 degree and 0.2778 per update
+0:0x70d46 C3F68E40
+0:0x70d56 C3F68E60
+
+# rave gauge: move by at most 1, grow the ease by 0.025, wait 40 updates, drain at a quarter
+0:0x3c22a F7EE001A
+0:0x3c24c B7EE000A
+0:0x3c252 FFEE001A
+0:0x3c262 BFEE000A
+0:0x3c27a C3F6CC41
+0:0x3be3a 2822
+0:0x3bed8 2823
+0:0xcc0e F5EE000A
+
+# rave bonus for countering: 720 updates
+0:0x4293c C4F23440
+
+# damage numbers: 124 updates, fade by 8, shrink by 0.05, fade out from 88
+0:0x2d87c 7B28
+0:0x2d88a 582A
+0:0x2d88e 0830
+0:0x2d89e 0838
+0:0x2d8b0 C3F64C50
+0:0x2d53a 5FF0580E
+0:0x2d55c 582A
+
+# cut-in: slide the HUD by 2 per update, 4 times the frame counts
+0:0x6e618 F0EE001A
+0:0x6e63a B0EE001A
+0:0x6e65c F0EE000A
+0:0x6e686 3C2A
+0:0x6e6b4 A028
+0:0x6e3a8 3C28
+
+# 2D layouts at quarter speed; fades 4 times the frames
+0:0x29a B5EE000A
+0:0x26c 9B00
+
+# right stick camera: 0.5 degrees per update
+0:0xa7f18 4CF65E01
+0:0xa7f1c C4F2C801
+0:0xa7f30 4FF63521
+0:0xa7f34 C3F60E41
+
+# field characters' turn limits, a quarter of the original
+0:0xafd1a C3F6C951
+0:0xafd26 CBF6C951
+0:0xafd9c C3F64941
+0:0xafda8 CBF64941
+0:0xafe1a C3F64951
+0:0xafe26 CBF64951
+
+# footsteps wait 28 and 40 updates; sorcerer's ring shot 44
+0:0xac396 2820
+0:0xac3a0 1C20
+0:0xb078c 2C2A
+
+# field menu portrait gradient: quarter steps
+0:0x1307dc C3F62065
+0:0x1307f4 C3F62055
+
+# Held d-pad/button auto-repeat counts in units of 1/60 s per update at most, so at 120 FPS it ran twice as fast:
+# repeat after 32 units instead of 16, then every 12 (from 20)
+0:0xc098 2020
+0:0xc09e 1420
+
+# Battle command windows count entries of the input history (a ring of 60, one per update): presses buffered for 8
+# updates, two taps within 10 (the guard step), a button held within 6. At 120 updates a second they lasted a quarter
+# of the original time, so the dodge failed: x4. (A window of 1, "this update", stays.)
+0:0x68e8a 2029
+0:0x6906c 2028
+0:0x692fa 2029
+0:0x6934e 202B
+0:0x693c8 202B
+0:0x69402 202B
+0:0x6943c 202B
+0:0x69472 202A
+0:0x694de 2029
+0:0x69576 202A
+0:0x695b4 202A
+0:0x69714 202B
+0:0x6974a 282B
+0:0x6977a 202B
+0:0x697b0 282B
+0:0x69f02 282A
+0:0x69f46 282A
+0:0x69ffe 282A
+0:0x6a042 282A
+0:0x6a0d8 2029
+0:0x6a2a0 BEF1180F

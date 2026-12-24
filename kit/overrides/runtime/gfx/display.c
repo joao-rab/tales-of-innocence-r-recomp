@@ -114,6 +114,7 @@ static uint64_t setbuf_guest_count(uint64_t n) {
  * on how fast the host loads, which a gate frame mustn't. */
 static uint64_t vidle, vb_active_edge, vb_idle_edge;
 static uint64_t vb_now(void), wall_edges(void);
+static void fps_switch(void);
 static int clock_idle(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_CLOCK_IDLE"); v = e && *e == '1'; } return v; }
 enum { VB_IDLE_EDGES = 15 };   /* no vblank wait for this long (250 ms) is a load, not a slow frame (a VERIFY build's count window runs frames at a few fps) */
 static int overlay_paused(void);
@@ -219,6 +220,7 @@ static void h_set_frame_buf(Cpu *c) {
 	if (!overlay_paused()) innocence_cheats_frame();
 	metrics_game_frame();   /* once per presented game frame: frame-time stats, last frame's renderer/GPU-draw counts, the ~1 Hz RECOMP_METRICS line (metrics.c) */
 	frames++;
+	fps_switch();
 	static uint64_t hitch_prev; uint64_t hitch_now = raw_us(), hitch_dur = hitch_prev ? hitch_now - hitch_prev : 0; hitch_prev = hitch_now;
 	{ uint64_t e = vb_now(); __atomic_store_n(&frame_edges, e - vb_setbuf, __ATOMIC_RELAXED); vb_setbuf = e; }
 	{ uint64_t g = __atomic_load_n(&vblanks, __ATOMIC_RELAXED); __atomic_store_n(&frame_edges_g, g - vb_setbuf_g, __ATOMIC_RELAXED); vb_setbuf_g = g; }
@@ -274,17 +276,63 @@ static void h_set_frame_buf(Cpu *c) {
  * the next tick after now (restarting the period from "now" would add a whole period to every
  * late frame) */
 static uint64_t vblank0;
-static const uint64_t vb_period = 16667;
+/* 16667 us, or 8333 when the game image carries the 120 FPS patch (kit/PCSG00009_120fps.txt): its present then waits for
+ * one edge of a 120 Hz grid, and its vblank count (sceDisplayGetVcount) counts that grid's edges */
+static uint64_t vb_period = 16667;
+/* 60 or 120 FPS, switched while the game runs: kit/dual_fps.py builds both versions of the functions the 120 patch
+ * changes into the program, which registers how to move guest memory from one to the other. Without that (a
+ * one-version build) the game image alone decides */
+int recomp_fps120;   /* which version of those functions runs */
+static void (*fps_apply)(int on);
+static int fps_wanted = -1;   /* asked for by the menu, taken by the game's next flip */
+static uint32_t vb_seq;
+void display_fps_register(void (*apply)(int on)) { fps_apply = apply; }
+int display_fps_switchable(void) { return fps_apply != 0; }
+int display_grid_120(void) { return fps_apply ? recomp_fps120 : RD16(0x81009022u) == 0x2004; }   /* (window.c, metrics.c) */
+int display_fps_wanted(void) { int w = __atomic_load_n(&fps_wanted, __ATOMIC_RELAXED); return w >= 0 ? w : display_grid_120(); }
+void display_fps_request(int on) { __atomic_store_n(&fps_wanted, on != 0, __ATOMIC_RELAXED); }
+void display_fps_start(void) {   /* (main.c, the images loaded and nothing running yet) */
+	if (fps_apply && settings_int("fps_mode", 60) == 120) { fps_apply(1); recomp_fps120 = 1; }
+}
+/* the grid's start and period, read together: a switch changes both under other threads */
+static void vb_grid(uint64_t *origin, uint64_t *period) {
+	uint32_t s;
+	do {
+		s = __atomic_load_n(&vb_seq, __ATOMIC_SEQ_CST);
+		*origin = __atomic_load_n(&vblank0, __ATOMIC_SEQ_CST);
+		*period = __atomic_load_n(&vb_period, __ATOMIC_SEQ_CST);
+	} while ((s & 1) || s != __atomic_load_n(&vb_seq, __ATOMIC_SEQ_CST));
+}
+/* (the flipping thread) take the menu's choice: the code, the values the game holds, and the grid -- the edge count
+ * carries on from where it is, so waits in flight stay right, and so does the game's vblank count (that edge count) */
+static void fps_switch(void) {
+	int on = __atomic_load_n(&fps_wanted, __ATOMIC_RELAXED);
+	if (!fps_apply || on < 0 || on == recomp_fps120) return;
+	fps_apply(on);
+	__atomic_store_n(&recomp_fps120, on, __ATOMIC_SEQ_CST);
+	uint64_t origin = __atomic_load_n(&vblank0, __ATOMIC_SEQ_CST);
+	if (origin) {
+		uint64_t period = vb_period, next = on ? 8333 : 16667, edge = (now_us() - origin) / period;
+		__atomic_add_fetch(&vb_seq, 1, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&vblank0, origin + edge * period - edge * next, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&vb_period, next, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&vb_seq, 1, __ATOMIC_SEQ_CST);
+	}
+	fprintf(stderr, "    frame rate: %d FPS\n", on ? 120 : 60);
+}
 static uint64_t vblank_origin(void) {
 	uint64_t origin = __atomic_load_n(&vblank0, __ATOMIC_RELAXED);
 	if (origin) return origin;
+	/* (movs r0, #4: the swap interval the 120 FPS patch gives present at 30 fps; the 60 FPS game has #2) */
+	if (RD16(0x81009022u) == 0x2004) vb_period = 8333;
 	uint64_t now = now_us();
 	if (__atomic_compare_exchange_n(&vblank0, &origin, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return now;
 	return origin;
 }
 static uint64_t wall_edges(void) {
-	uint64_t origin = vblank_origin();
-	return (now_us() - origin) / vb_period;
+	uint64_t origin, period;
+	vblank_origin(); vb_grid(&origin, &period);
+	return (now_us() - origin) / period;
 }
 /* RECOMP_UNPACED=1 (with RECOMP_CLOCK=fixed): a throughput benchmark. The grid is the fixed clock's own vblank count instead of
  * the wall's: a wait that counts vblanks moves the clock and returns, one that counts none (a polling pad thread) waits for
@@ -299,7 +347,7 @@ static int unpaced(void) {
 	return from >= 0 && frames >= (uint64_t)from;
 }
 static uint64_t vb_now(void) { return unpaced() ? vclock_edges() : wall_edges(); }
-static uint64_t edge_us(uint64_t e) { return vblank_origin() + e * vb_period; }
+static uint64_t edge_us(uint64_t e) { uint64_t origin, period; vblank_origin(); vb_grid(&origin, &period); return origin + e * period; }
 static void vb_sleep_cb(Cpu *c, uint64_t e) {
 	if (unpaced()) return;
 	uint64_t now, left, target = edge_us(e);
@@ -981,7 +1029,9 @@ static void h_touch_panel_info(Cpu *c) {   /* front panel 0..1919 x 0..1087; bac
 }
 /* sceDisplayGetRefreshRate(float *): the panel's nominal rate, 59.94 Hz, as the SDK reports it (a
  * theoretical value; the host's vblank grid above runs at 60) */
-/* sceDisplayGetVcount: the vblanks since boot, 60 a second. WipEout 2048 waits for the next one by polling it (with the
+/* sceDisplayGetVcount: the vblanks since boot, 60 a second (120 with the 120 FPS grid: the game's flip callback holds each
+ * frame until this count moves past the one the frame began at, so at 60 a second it gave 90 FPS instead of 120). WipEout
+ * 2048 waits for the next one by polling it (with the
  * stub's constant 0 it made 3 billion calls and never passed its second frame): a thread that reads the same count over
  * and over is in such a wait, so from its 17th identical read it sleeps to the next edge, the way a time poll moves the
  * fixed clock (guest_time_us). A count read once or twice a frame never waits */

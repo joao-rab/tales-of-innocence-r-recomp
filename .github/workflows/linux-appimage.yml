@@ -1,4 +1,4 @@
-name: Linux AppImage
+name: Release packages
 
 on:
   push:
@@ -44,7 +44,19 @@ jobs:
           chmod +x appimagetool
           echo "$tool_dir" >> "$GITHUB_PATH"
 
-      - name: Package the installer
+      - name: Build the Windows setup
+        env:
+          LLVM_MINGW_NAME: llvm-mingw-20250613-ucrt-ubuntu-22.04-x86_64
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output llvm-mingw.tar.xz \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/20250613/$LLVM_MINGW_NAME.tar.xz"
+          echo '936f82221fa4ad4ff1829f28f1cdf4c1e304cfd589323212e2b7ef8be428784a  llvm-mingw.tar.xz' | sha256sum --check
+          tar -xf llvm-mingw.tar.xz
+          LLVM_MINGW="$RUNNER_TEMP/$LLVM_MINGW_NAME" sh "$GITHUB_WORKSPACE/kit/setup/build_setup.sh"
+
+      - name: Package the installers
         id: package
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
@@ -58,8 +70,9 @@ jobs:
             base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v1.0)
             version="$base-preview.${GITHUB_SHA::7}"
           fi
-          VERSION="$version" python3 package.py "$version" --linux-only --appimage
+          VERSION="$version" python3 package.py "$version" --appimage
           echo "filename=TalesOfInnocenceR-$version-linux-x64.AppImage" >> "$GITHUB_OUTPUT"
+          echo "windows=TalesOfInnocenceR-$version-windows-x64.zip" >> "$GITHUB_OUTPUT"
 
       - name: Check RecompLauncher setup and play entry points
         env:
@@ -104,5 +117,13 @@ jobs:
         with:
           name: ${{ steps.package.outputs.filename }}
           path: dist/${{ steps.package.outputs.filename }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload the Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.windows }}
+          path: dist/${{ steps.package.outputs.windows }}
           if-no-files-found: error
           compression-level: 0

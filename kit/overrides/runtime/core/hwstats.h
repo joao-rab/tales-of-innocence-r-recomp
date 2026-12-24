@@ -11,6 +11,8 @@ typedef struct {
 /* the latest figures (read about once a second on a thread of hwstats.c's own, started by the first call; each call keeps
  * it reading for a few seconds). Fields whose has_* is 0 have no source on this machine */
 void hwstats_get(HwStats *out);
+/* this process's memory in RAM, in MB (0: unknown) */
+unsigned hwstats_process_mb(void);
 #ifdef __cplusplus
 }
 #endif

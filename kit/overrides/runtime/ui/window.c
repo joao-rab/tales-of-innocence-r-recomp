@@ -82,7 +82,8 @@ static void pad_sticks(int only) {   /* (only: the stick whose axis moved, 0 lef
 }
 static int active;
 static int self_paced; static uint64_t last_paced_us;   /* a present mode that doesn't wait for vsync: the present loop paces itself */
-static SDL_GPUPresentMode base_pm = SDL_GPU_PRESENTMODE_VSYNC;   /* the present mode chosen at start (frame generation asks for vsync while it is on) */
+static SDL_GPUPresentMode cur_pm = SDL_GPU_PRESENTMODE_VSYNC;   /* the swapchain's present mode */
+static int has_mailbox, one_per_refresh;   /* (one_per_refresh: "no queue" VSync w/o mailbox) */
 static volatile int touch_down, touch_x, touch_y;   /* the mouse as the front touch panel (1920x1088) */
 /* Gamepad touch: by default, the bumpers are L and R and the triggers are touch modifiers.
  * A DS4/DualSense touchpad's fingers touch the front panel finger for finger, or the rear one when
@@ -290,6 +291,26 @@ static void raw_look_toggle(void) {
 	overlay_toast_titled("Mouse aim", raw_look ? "Direct: the game turns as far as the mouse moves" : "Stick: the mouse drives the right stick", 3.0);
 }
 static int kb_find(SDL_Keycode k) { for (int i = 0; i < KB_N; i++) if (kb_binds[i].kc == k && k != SDLK_UNKNOWN) return i; return -1; }
+/* Restart in the pause menu: on Windows the game is opened directly, so it starts its own next copy (the log is closed
+ * first, so the new one can keep it as session.prev.log). Under a launcher, exit code 42 is left to it. */
+#ifdef _WIN32
+#include <process.h>
+#include <wchar.h>
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(void *, wchar_t *, unsigned long);
+static void innocence_relaunch(void) {
+	static wchar_t exe[2048], quoted[2052];
+	if (getenv("ATIV_LAUNCHER") || getenv("RECOMPLAUNCHER_DATA")) return;
+	const unsigned long n = GetModuleFileNameW(0, exe, 2048);
+	if (!n || n >= 2048) return;
+	swprintf(quoted, 2052, L"\"%ls\"", exe);
+	const wchar_t *const argv[2] = {quoted, 0};
+	fclose(stderr); fclose(stdout); _close(1); _close(2);
+	_wspawnv(_P_NOWAIT, exe, argv);
+}
+#else
+static void innocence_relaunch(void) {}
+#endif
+
 
 /* ---- aspect modes (the overlay's Display page, settings key "aspect"): how the Vita's 960x544
  * picture meets a window of any other shape. fit (today's default): letterbox, the whole picture
@@ -1107,6 +1128,33 @@ static int ensure_src_texture(uint32_t w, uint32_t h) {
 	return src_tex && xfer;
 }
 
+/* The "vsync" setting (Settings): 0 off, 1 classic (frames queue for the monitor), 2 no queue (the newest frame at each
+ * refresh, the game never held). Unset: the start's mode (no queue where the driver has mailbox, else classic). */
+int window_vsync_mode(void) {
+	int v = settings_int("vsync", -1);
+	return v >= 0 && v <= 2 ? v : has_mailbox ? 2 : 1;
+}
+static void apply_vsync(void) {   /* (every turn of the present loop: the menu's choice applies at once) */
+	static int fixed = -1; if (fixed < 0) fixed = getenv("RECOMP_PRESENT_MODE") != NULL;
+	const int fg = fg_wanted();   /* frame generation shows each made frame on a refresh of its own: plain vsync */
+	if (fixed && !fg) return;
+	const int mode = window_vsync_mode();
+	SDL_GPUPresentMode pm = SDL_GPU_PRESENTMODE_VSYNC;
+	if (!fg && mode == 2 && has_mailbox) pm = SDL_GPU_PRESENTMODE_MAILBOX;
+	else if (!fg && mode == 0) pm = SDL_WindowSupportsGPUPresentMode(gpu, win, SDL_GPU_PRESENTMODE_IMMEDIATE) ? SDL_GPU_PRESENTMODE_IMMEDIATE : has_mailbox ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
+	static int refused = -1;
+	if (pm != cur_pm && (int)pm != refused) {
+		extern void gfx_lock_enter(void), gfx_lock_leave(void);
+		gfx_lock_enter();
+		if (SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm)) { cur_pm = pm; refused = -1; }
+		else refused = (int)pm;   /* (don't retry every refresh) */
+		gfx_lock_leave();
+	}
+	self_paced = cur_pm != SDL_GPU_PRESENTMODE_VSYNC;
+	one_per_refresh = !fg && mode == 2 && cur_pm == SDL_GPU_PRESENTMODE_VSYNC;
+	static int logged = -1; const int state = (int)cur_pm * 8 + one_per_refresh;
+	if (state != logged) { logged = state; fprintf(stderr, "    window: VSync %s (present mode %s)\n", mode == 0 ? "off" : mode == 1 ? "classic" : "no queue", cur_pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : cur_pm == SDL_GPU_PRESENTMODE_IMMEDIATE ? "immediate" : one_per_refresh ? "vsync, one a refresh" : "vsync"); }
+}
 /* run fn(arg) as the game; with a window, on its own thread while this one shows frames */
 void window_run(void *(*fn)(void *), void *arg) {
 	const char *hl = getenv("RECOMP_HEADLESS");
@@ -1152,8 +1200,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 		 * gfx_gpu.c fetch_blit) */
 		SDL_GPUPresentMode pm = pe ? (!strcmp(pe, "immediate") ? SDL_GPU_PRESENTMODE_IMMEDIATE : !strcmp(pe, "mailbox") ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC)
 		                           : dv && !strcmp(dv, "vulkan") ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
-		if (pm != SDL_GPU_PRESENTMODE_VSYNC && SDL_WindowSupportsGPUPresentMode(gpu, win, pm) && SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm)) { self_paced = 1; base_pm = pm; }
+		if (pm != SDL_GPU_PRESENTMODE_VSYNC && SDL_WindowSupportsGPUPresentMode(gpu, win, pm) && SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm)) { self_paced = 1; cur_pm = pm; }
+		has_mailbox = SDL_WindowSupportsGPUPresentMode(gpu, win, SDL_GPU_PRESENTMODE_MAILBOX);
 		fprintf(stderr, "    window: present mode %s\n", !self_paced ? "vsync" : pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "immediate");
+		{ const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win)); fprintf(stderr, "    window: display refresh %.2f Hz\n", dm ? dm->refresh_rate : 0.0f); }
 	}
 	/* frames the swapchain may have queued for presentation (SDL's default 2): each one is a refresh
 	 * between a game's flip and the screen. 1 here -- with the frame picked after the drawable wait
@@ -1593,7 +1643,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			was_open = open;
 		}
 		if (overlay_wants_quit()) { extern void host_summary(const char *why); extern void gfx_gpu_quit(void); host_summary("window closed"); gfx_gpu_quit(); _exit(0); }
-		if (overlay_wants_restart()) { extern void host_summary(const char *why); extern void gfx_gpu_quit(void); host_summary("restart (FPS mode)"); gfx_gpu_quit(); fflush(stderr); _exit(42); }   /* (42: a launcher may start the game again in the mode now saved) */
+		if (overlay_wants_restart()) { extern void host_summary(const char *why); extern void gfx_gpu_quit(void); host_summary("restart"); gfx_gpu_quit(); fflush(stderr); innocence_relaunch(); _exit(42); }   /* (42: a launcher may start the game again in the mode now saved) */
 		if (overlay_wants_capture()) { extern void gfxcap_request(void); gfxcap_request(); fprintf(stderr, "capture requested (overlay)\n"); }
 
 		if (!gpu) { SDL_Delay(1); continue; }
@@ -1604,18 +1654,13 @@ void window_run(void *(*fn)(void *), void *arg) {
 			while (!__atomic_load_n(&gnew, __ATOMIC_ACQUIRE) && !__atomic_load_n(&new_frame, __ATOMIC_ACQUIRE) && now_us() - last_paced_us < period) SDL_DelayPrecise(250000);
 			last_paced_us = now_us();
 		}
-		{	/* frame generation shows a made frame on a refresh of its own: with mailbox (Vulkan's default, self-paced above) this
-			 * loop's timer drifts against the display's refresh and the made frames would land two in one refresh or none.
-			 * Vsync while it is on (unless RECOMP_PRESENT_MODE asked for a mode); the start's mode again when it is off */
-			static int fg_vsync = 0; int want = base_pm != SDL_GPU_PRESENTMODE_VSYNC && fg_wanted();
-			if (want != fg_vsync) {
-				extern void gfx_lock_enter(void), gfx_lock_leave(void);
-				gfx_lock_enter();
-				if (SDL_SetGPUSwapchainParameters(gpu, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, want ? SDL_GPU_PRESENTMODE_VSYNC : base_pm)) { self_paced = !want; fg_vsync = want; }
-				else fg_vsync = want;   /* (refused: leave it, don't retry every refresh) */
-				gfx_lock_leave();
-				fprintf(stderr, "    window: present mode %s (frame generation %s)\n", self_paced ? "mailbox" : "vsync", want ? "on" : "off");
-			}
+		apply_vsync();
+		if (one_per_refresh) {   /* just over a refresh apart: a swapchain image is always free, so nothing waits in the
+			 * GPU's queue behind this loop, and the newest frame goes out w/o tearing */
+			const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+			const uint64_t period = (uint64_t)(1e6 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f));
+			while (now_us() - last_paced_us < period + period / 200) SDL_DelayPrecise(250000);
+			last_paced_us = now_us();
 		}
 		uint64_t t_blit0 = now_us();
 		SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu);

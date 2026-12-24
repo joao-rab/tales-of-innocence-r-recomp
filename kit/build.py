@@ -102,7 +102,7 @@ def main():
     elf = K.GAME / "elf/eboot.bin.elf"
     print("ELF SHA256", hashlib.sha256(elf.read_bytes()).hexdigest())
     print("Modules:", K.modules(), "Launch:", K.launch())
-    step(5, "Checking and applying 60 FPS patch")
+    step(5, "Making the 60 and 120 FPS code")
     run([K.KITDIR / "prepare_60fps.py"], cwd=K.KITDIR)
     step(6, "Building TalesOfInnocenceR.exe")
     run([K.KITDIR / "build_host.py"], cwd=K.KITDIR)

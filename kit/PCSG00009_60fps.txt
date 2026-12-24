@@ -137,6 +137,9 @@
 # ahead and sank into the steps, and going up, the step ahead blocked them like
 # a wall. probe_add (after add_scaled) scales the step like add_scaled
 0:0x8C85C 73F7D6FC
+# Pushing and pulling blocks (FUN_810ae9a8) moves the block and the player with vtable+0xa4 at fps * 0.5 per second
+# (0.5 per update), so at 60 FPS twice as fast: use 30
+0:0xAED86 B3EE0E0A
 # Field camera turns 2 degrees per frame with the right stick (FUN_810a7e9e):
 # turn 1 degree, as fields always run at 60
 0:0xA7F18 48F2E001 C4F2C801

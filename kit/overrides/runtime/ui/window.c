@@ -1129,10 +1129,12 @@ static int ensure_src_texture(uint32_t w, uint32_t h) {
 }
 
 /* The "vsync" setting (Settings): 0 off, 1 classic (frames queue for the monitor), 2 no queue (the newest frame at each
- * refresh, the game never held). Unset: the start's mode (no queue where the driver has mailbox, else classic). */
+ * refresh, the game never held). Unset: the start's mode (no queue where the driver has mailbox, else classic), and no
+ * queue at 120 FPS, which classic VSync held below its rate on a Radeon. */
 int window_vsync_mode(void) {
+	extern int display_grid_120(void);
 	int v = settings_int("vsync", -1);
-	return v >= 0 && v <= 2 ? v : has_mailbox ? 2 : 1;
+	return v >= 0 && v <= 2 ? v : has_mailbox || display_grid_120() ? 2 : 1;
 }
 static void apply_vsync(void) {   /* (every turn of the present loop: the menu's choice applies at once) */
 	static int fixed = -1; if (fixed < 0) fixed = getenv("RECOMP_PRESENT_MODE") != NULL;

@@ -955,6 +955,7 @@ int main(int argc, char **argv) {
 	}
 	game_entry = strtoul(argv[2], 0, 16);
 	if (!guest_lookup(game_entry & ~1u)) { fprintf(stderr, "%#x is not a recompiled function\n", game_entry); return 1; }
+	{ extern void display_fps_start(void); display_fps_start(); }   /* (the saved 60/120 FPS choice, before any game code) */
 	window_run(game, 0);   /* window.c: on its own thread with a window, or right here headless */
 	return 0;
 }

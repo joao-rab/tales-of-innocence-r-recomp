@@ -208,7 +208,7 @@ def install(home, py, game, dest, pup, lic, keep):
         stage(task, TITLE)
     modules = k.modules() if hasattr(k, "modules") else list(k.MODULES)
     check(modules and all((k.RECOMP/("mod_"+m+".c")).is_file() for m in modules), "Incomplete module output")
-    step(5, "Applying the verified 60 FPS patch")
+    step(5, "Making the 60 and 120 FPS code")
     run(py, HERE/"prepare_60fps.py", cwd=HERE)
     step(6, "Linking native Linux x86-64 executable")
     exe = k.RATE / NAME

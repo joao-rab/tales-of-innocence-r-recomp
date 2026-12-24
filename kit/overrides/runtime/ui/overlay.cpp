@@ -70,6 +70,7 @@ void display_set_paused(int on);
 int window_get_aspect(void); void window_set_aspect(int mode);
 int window_get_fullscreen(void); void window_set_fullscreen(int on);
 int window_vsync_mode(void);
+int display_fps_switchable(void); int display_fps_wanted(void); void display_fps_request(int on);
 
 int window_raw_look(void); void window_set_raw_look(int on);
 int window_controls_count(void);
@@ -518,6 +519,11 @@ static void page_display(void) {
 	menu_language_row();
 	section_label(tr("Window"));
 	display_local_rows();
+	if (display_fps_switchable()) {
+		menu_row("Frame rate", "How often the game updates and draws, switched as you play. 120 is experimental: a monitor shows at most its own refresh rate.");
+		static const char *const names[2] = {"60 FPS##fpsm", "120 FPS##fpsm"}; int v = display_fps_wanted();
+		if (menu_segmented(names, 2, &v)) { display_fps_request(v); settings_set_int("fps_mode", v ? 120 : 60); settings_save(); }
+	}
 	menu_row("VSync", "Off: frames go out as they are ready; full screen may tear. Classic: frames wait in a queue for the monitor. No queue: the newest frame at each refresh of the monitor, without holding the game back.");
 	{	static const char *const names[3] = {"Off##vs", "Classic##vs", "No queue##vs"}; int v = window_vsync_mode();
 		if (menu_segmented(names, 3, &v)) { settings_set_int("vsync", v); settings_save(); }
@@ -995,9 +1001,11 @@ static void copy_report() {
 	if (g_device) gpu = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(g_device), SDL_PROP_GPU_DEVICE_NAME_STRING, "?");
 	int ww = 0, wh = 0; window_get_size(&ww, &wh);
 	const int rs = gfx_gpu_render_scale_wanted();
+	char fps[24] = "game's own";
+	if (display_fps_switchable()) std::snprintf(fps, sizeof fps, "%d", display_fps_wanted() ? 120 : 60);
 	char b[640];
-	std::snprintf(b, sizeof b, "%s\nSystem: %s, %d threads, %d MB RAM\nGPU: %s (%s)\nFrame rate measured: %.0f fps\nVSync: %d\nWindow: %d x %d%s\nResolution: %dx (%d x %d)\n",
-		INNOCENCE_RECOMP_TITLE, SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(), gpu, driver ? driver : "?", metrics_fps(),
+	std::snprintf(b, sizeof b, "%s\nSystem: %s, %d threads, %d MB RAM\nGPU: %s (%s)\nFrame rate mode: %s, measured %.0f fps\nVSync: %d\nWindow: %d x %d%s\nResolution: %dx (%d x %d)\n",
+		INNOCENCE_RECOMP_TITLE, SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(), gpu, driver ? driver : "?", fps, metrics_fps(),
 		window_vsync_mode(), ww, wh, window_get_fullscreen() ? " (fullscreen)" : "", rs, 960 * rs, 544 * rs);
 	SDL_SetClipboardText(b);
 	g_report_copied = ImGui::GetTime();

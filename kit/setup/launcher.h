@@ -41,15 +41,21 @@ static int launcher_run(const wchar_t *tail, int argc, wchar_t **argv) {
 		si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
 		si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
 	}
+	/* The game's Restart button ends it with code 42: it is started again here, so RecompLauncher keeps the session.
+	 * RECOMP_RELAUNCH tells the game so (without it, as under an older play program, the button stays hidden). */
+	if (!prepare) SetEnvironmentVariableW(L"RECOMP_RELAUNCH", L"1");
 	PROCESS_INFORMATION pi;
-	if (!CreateProcessW(program, command, NULL, NULL, prepare, CREATE_NO_WINDOW, NULL, cwd, &si, &pi)) {
-		return prepare ? launcher_error("wrong-input nativ Choose the Windows package with bundled Python.\n", 2)
-		               : launcher_error("Run Easy Setup before playing.\n", 72);
-	}
-	WaitForSingleObject(pi.hProcess, INFINITE);
-	DWORD result = 1;
-	GetExitCodeProcess(pi.hProcess, &result);
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
+	DWORD result;
+	do {
+		if (!CreateProcessW(program, command, NULL, NULL, prepare, CREATE_NO_WINDOW, NULL, cwd, &si, &pi)) {
+			return prepare ? launcher_error("wrong-input nativ Choose the Windows package with bundled Python.\n", 2)
+			               : launcher_error("Run Easy Setup before playing.\n", 72);
+		}
+		WaitForSingleObject(pi.hProcess, INFINITE);
+		result = 1;
+		GetExitCodeProcess(pi.hProcess, &result);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	} while (!prepare && result == 42);
 	return (int)result;
 }

@@ -1025,10 +1025,10 @@ static void build_home(bool appearing) {
 	if (big_button("resume", tr("Resume"), bw, 1)) overlay_close();
 	if (big_button("settings", tr("Settings"), bw, 0)) g_view = VIEW_SETTINGS;
 	if (big_button("cheats", tr("Cheats"), bw, 0)) g_view = VIEW_CHEATS;
-	/* Restart: Windows only, and only when the game was opened by itself -- under a launcher the new copy would run
-	 * outside it (RecompLauncher waits for this process, not for the next one) */
+	/* Restart: Windows only. Opened by itself, the game starts its next copy; under RecompLauncher the play program does
+	 * (RECOMP_RELAUNCH, setup/launcher.h), as a copy of the game's own would run outside the launcher */
 #ifdef _WIN32
-	const bool can_restart = !std::getenv("ATIV_LAUNCHER") && !std::getenv("RECOMPLAUNCHER_DATA");
+	const bool can_restart = std::getenv("RECOMP_RELAUNCH") || (!std::getenv("ATIV_LAUNCHER") && !std::getenv("RECOMPLAUNCHER_DATA"));
 #else
 	const bool can_restart = false;
 #endif

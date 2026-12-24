@@ -19,6 +19,7 @@
 #include "metrics.h"
 #include "settings.h"
 #include "fastforward.h"
+#include "hwstats.h"
 #include "cheats.inc"
 
 static uint64_t raw_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
@@ -229,6 +230,18 @@ static void h_set_frame_buf(Cpu *c) {
 	if (!t0) t0 = now_us();
 	if (frames <= 3 || frames % 300 == 0 || (getenv("RECOMP_VBLANK_TRACE") && frames < 60))
 		fprintf(stderr, "    frame %llu: %ux%u at %#x, %.3f s\n", (unsigned long long)frames, RD32(A0 + 16), RD32(A0 + 20), RD32(A0 + 4), (now_us() - t0) / 1e6);
+	{	/* every 5 minutes: what a long session has piled up */
+		static uint64_t next = 300 * 1000000ull;
+		uint64_t up = now_us() - t0;
+		if (up >= next) {
+			extern void kernel_counts(int *, int *, int *, unsigned *);
+			int made, live, callbacks; unsigned threads;
+			kernel_counts(&made, &live, &callbacks, &threads);
+			fprintf(stderr, "    stats: %.0f s, frame %llu, speed %d%%, memory %u MB, kernel objects %d (%d live, %d callbacks), threads made %u\n",
+			        up / 1e6, (unsigned long long)frames, display_speed_percent(), hwstats_process_mb(), made, live, callbacks, threads);
+			next = up + 300 * 1000000ull;
+		}
+	}
 	/* the flip lands at the next vblank: the display hardware latches the new buffer there, so a game's frames reach the
 	 * screen on the vblank grid however unevenly its frames finish. Presented the moment SetFrameBuf ran, they reached the
 	 * window that unevenly: Killzone's 30 fps flips came 25-45 ms apart (each frame finishing at its own point between two

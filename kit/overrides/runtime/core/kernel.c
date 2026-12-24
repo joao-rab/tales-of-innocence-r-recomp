@@ -845,7 +845,7 @@ typedef struct Waiter {
 	pthread_cond_t *cv;
 	struct Waiter *next, *prev;
 } Waiter;
-typedef struct {
+typedef struct Obj {
 	int kind;
 	uint32_t uid, work, attr;       /* lightweight objects are found by their guest work area; attr bit 0x2000: waiters queued by priority */
 	pthread_mutex_t m;
@@ -863,6 +863,7 @@ typedef struct {
 	uint32_t func, common, notify_arg, notifier; int ncount;   /* a callback: its function and common argument; the notifications not yet delivered */
 	uint64_t tbase; int trunning;   /* a timer: running, the guest clock at which its count was 0; stopped, the count itself */
 	int ev_armed, ev_type, ev_repeat; uint64_t ev_sched, ev_interval;   /* a timer's event (SetTimerEvent): when (on the timer's count), its type, repeat; its state is bits & 1 */
+	struct Obj *cb_next;            /* the next live callback, in creation order (klock) */
 } Obj;
 static __thread pthread_cond_t *my_cv;
 static pthread_cond_t *wait_cv(void) { if (!my_cv) { my_cv = malloc(sizeof *my_cv); pthread_cond_init(my_cv, 0); } return my_cv; }
@@ -879,6 +880,10 @@ static pthread_cond_t *wait_cv(void) { if (!my_cv) { my_cv = malloc(sizeof *my_c
 #define OBJ_DIR (1 << 19)
 static Obj **obj_pages[OBJ_DIR];
 static int nobjs;
+static int nlive, ncallbacks;   /* klock: objects and callbacks not deleted */
+/* The live callbacks, so delivering them doesn't walk every object ever made: deleted ones stay allocated, and that
+ * walk, made by every *CB call, grew with the length of the session */
+static Obj *cb_first, *cb_last;
 static Obj *obj_at(uint32_t i) { Obj **p = i / OBJ_PAGE < OBJ_DIR ? obj_pages[i / OBJ_PAGE] : 0; return p ? p[i % OBJ_PAGE] : 0; }
 typedef struct WorkNode { Obj *o; struct WorkNode *next; } WorkNode;
 static WorkNode *by_work_hash[1 << 16];
@@ -892,7 +897,11 @@ static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
 	o->uid = 0x40020001 + 2 * nobjs;
 	if (!obj_pages[nobjs / OBJ_PAGE]) obj_pages[nobjs / OBJ_PAGE] = calloc(OBJ_PAGE, sizeof(Obj *));
 	obj_pages[nobjs / OBJ_PAGE][nobjs % OBJ_PAGE] = o;
-	nobjs++;
+	nobjs++; nlive++;
+	if (kind == CALLBACK) {
+		if (cb_last) cb_last->cb_next = o; else cb_first = o;
+		cb_last = o; ncallbacks++;
+	}
 	pthread_mutex_unlock(&klock);
 	return o;
 }
@@ -1007,9 +1016,24 @@ static uint32_t wait_on(Obj *o, Waiter *w, uint32_t timeout_p, uint32_t edelete,
 /* delete: every waiter returns WAIT_DELETE; the uid and work area stop resolving */
 static void obj_delete(Obj *o) {
 	pthread_mutex_lock(&o->m);
+	int gone = o->deleted;
 	o->deleted = 1;
 	for (Waiter *w = o->head; w; w = w->next) pthread_cond_signal(w->cv);
 	pthread_mutex_unlock(&o->m);
+	if (!gone) {
+		pthread_mutex_lock(&klock);
+		nlive--;
+		if (o->kind == CALLBACK) {   /* (o keeps its cb_next: a delivery standing on it goes on) */
+			Obj *prev = 0, *x = cb_first;
+			while (x && x != o) { prev = x; x = x->cb_next; }
+			if (x) {
+				if (prev) prev->cb_next = o->cb_next; else cb_first = o->cb_next;
+				if (cb_last == o) cb_last = prev;
+				ncallbacks--;
+			}
+		}
+		pthread_mutex_unlock(&klock);
+	}
 	if (o->work) unlink_work(o);
 }
 static void h_delete_uid(Cpu *c, int kind, uint32_t eunknown) { Obj *o = by_uid(A0, kind); if (!o) { RET(eunknown); return; } obj_delete(o); RET(0); }
@@ -1430,6 +1454,18 @@ static uint32_t cb_notify(Obj *o, uint32_t notifier, uint32_t count, uint32_t ar
 	if (t) { cb_wake(t); thread_release(t); }
 	return 0;
 }
+static Obj *callback_after(Obj *o) {   /* 0: the first one */
+	pthread_mutex_lock(&klock);
+	Obj *n = o ? o->cb_next : cb_first;
+	pthread_mutex_unlock(&klock);
+	return n;
+}
+/* the session's growth, for the log (display.c) */
+void kernel_counts(int *made, int *live, int *callbacks, unsigned *threads_made) {
+	pthread_mutex_lock(&klock);
+	*made = nobjs; *live = nlive; *callbacks = ncallbacks; *threads_made = (next_thread_uid - 0x40010100u) / 2;
+	pthread_mutex_unlock(&klock);
+}
 /* the calling thread's pending callbacks, run in creation order -> how many ran. The display's
  * vblank callbacks are brought up to date first (their notifications come from the vblank grid,
  * not a thread). */
@@ -1440,9 +1476,8 @@ static uint32_t run_callbacks(Cpu *c) {
 	display_vblank_callbacks();
 	__atomic_store_n(&t->cb_pending, 0, __ATOMIC_RELEASE);
 	uint32_t ran = 0;
-	for (int i = 0; i < nobjs; i++) {
-		Obj *o = obj_at((uint32_t)i);
-		if (!o || o->kind != CALLBACK || o->deleted || o->owner != t->uid) continue;
+	for (Obj *o = callback_after(0); o; o = callback_after(o)) {
+		if (o->deleted || o->owner != t->uid) continue;
 		pthread_mutex_lock(&o->m);
 		int n = o->ncount; uint32_t arg = o->notify_arg, id = o->notifier;
 		o->ncount = 0; o->notifier = 0;

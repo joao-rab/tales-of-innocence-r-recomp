@@ -223,3 +223,22 @@ void hwstats_get(HwStats *out) {
 #else
 void hwstats_get(HwStats *out) { memset(out, 0, sizeof *out); }
 #endif
+
+#ifdef _WIN32
+#include <psapi.h>
+unsigned hwstats_process_mb(void) {
+	PROCESS_MEMORY_COUNTERS m;
+	return GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m) ? (unsigned)(m.WorkingSetSize >> 20) : 0;
+}
+#elif defined(__linux__)
+unsigned hwstats_process_mb(void) {
+	unsigned long size = 0, resident = 0;
+	FILE *f = fopen("/proc/self/statm", "r");
+	if (!f) return 0;
+	if (fscanf(f, "%lu %lu", &size, &resident) != 2) resident = 0;
+	fclose(f);
+	return (unsigned)((unsigned long long)resident * (unsigned long long)sysconf(_SC_PAGESIZE) >> 20);
+}
+#else
+unsigned hwstats_process_mb(void) { return 0; }
+#endif

@@ -164,7 +164,7 @@ The installer copies Nativ's tools into a private workspace and applies [the kit
 
 The installer generates a pack from the actual imports and reads the entry point from the analysis. The importer checks the translated files and the original `unicv.db` fingerprint before processing the remaining files normally. The tested translated ELF SHA-256 is `7078876f997901301f8b1cae00599a0a05134d73abe6c0fa8e035de7298c9c68`.
 
-The patch contains 95 edits covering 1,322 bytes. The kit checks the patch hash, the code segment, two calls to the frame-rate setter, the edit boundaries and the resulting memory image.
+The patch contains 96 edits covering 1,326 bytes. The kit checks the patch hash, the code segment, two calls to the frame-rate setter, the edit boundaries and the resulting memory image.
 
 </details>
 

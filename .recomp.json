@@ -1,0 +1,22 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Tales of Innocence R",
+  "project": "Tales of Innocence R Recomp",
+  "system": "PS Vita",
+  "type": "recomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux"
+  ],
+  "original": {
+    "region": "Japan",
+    "revision": "1.00",
+    "serial": "PCSG00009"
+  },
+  "launchers": [
+    {
+      "path": "recomplauncher.json"
+    }
+  ]
+}

@@ -1339,7 +1339,7 @@ static int repl_upload(TexEntry *e, const GfxTexture *t, int levels) {
 }
 static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	int cube = ((t->u_mode >> 4) & 3) == 3, levels = cube ? gfx_texture_cube_levels(t) : gfx_texture_levels(t), layers = cube ? 6 : 1;
-	const int had_mips = e->levels > 1;
+	const int had_mips = e->levels > 1, old_levels = e->levels;
 	e->chash = hash_bytes(G(t->data), e->span); e->levels = levels;   /* what the GPU texture holds (~10 us for 256 KB) */
 	int wide = tex_wide(t->format); uint32_t bpp = wide ? 16 : 4;
 	batch_retire(e->tex, "texture re-upload");   /* its own command buffer runs before the pending draws that sampled the old content */
@@ -1348,6 +1348,13 @@ static void upload_texture(TexEntry *e, const GfxTexture *t) {
 	if (e->repl) {   /* (back to the game's own pixels: the object had the file's size and format) */
 		if (e->tex) SDL_ReleaseGPUTexture(gpu(), e->tex);
 		e->tex = 0; e->bc = 0; e->repl = 0; e->repl_linear = 0; tex_release_samplers(e);
+	}
+	/* the same entry re-uploaded with another mip count (the game put a texture of the same format and size at the same
+	 * address): the GPU object holds the old levels only, and SDL does not check -- uploading a level it doesn't have reads
+	 * past its subresource list and crashes (seen in the Hearts R recomp) */
+	if (e->tex && old_levels != levels) {
+		fprintf(stderr, "    gpu: texture %#x %ux%u fmt %#x: mip levels %d -> %d, made again\n", t->data, t->width, t->height, t->format, old_levels, levels);
+		SDL_ReleaseGPUTexture(gpu(), e->tex); e->tex = 0; e->bc = 0;
 	}
 	if (had_mips != (levels > 1)) tex_release_samplers(e);   /* (anisotropy follows the mips: tex_sampler) */
 	e->layout = (t->u_mode >> 4) & 3;

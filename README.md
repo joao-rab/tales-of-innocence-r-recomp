@@ -3,6 +3,7 @@
 > **AI disclosure** — This kit was developed with the help of artificial intelligence (AI).
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/joaorab)
 
 Build a native PC version of *Tales of Innocence R* from your own PS Vita copy using [Project Nativ](https://github.com/TheLostPantheon/nativ). This kit targets **Japanese version 1.00 (`PCSG00009`)** and applies the 60 FPS patch automatically for exploration and battles. Some menus and movies keep their original timing.
 
